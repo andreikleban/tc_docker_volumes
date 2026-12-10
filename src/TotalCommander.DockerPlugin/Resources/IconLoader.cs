@@ -8,14 +8,18 @@ namespace TotalCommander.DockerPlugin.Resources;
 
 public static class IconLoader
 {
-    private const string ContainerResource = "TotalCommander.DockerPlugin.Resources.container.ico";
-    private const string VolumeResource = "TotalCommander.DockerPlugin.Resources.volume.ico";
+    private const string ContainerActiveResource = "TotalCommander.DockerPlugin.Resources.container_active.ico";
+    private const string ContainerInactiveResource = "TotalCommander.DockerPlugin.Resources.container_inactive.ico";
+    private const string VolumeActiveResource = "TotalCommander.DockerPlugin.Resources.volume_active.ico";
+    private const string VolumeInactiveResource = "TotalCommander.DockerPlugin.Resources.volume_inactive.ico";
 
     private static readonly ConcurrentDictionary<(string Resource, int Size), IntPtr> s_cache = new();
 
-    public static IntPtr GetContainerIcon(bool small) => GetIcon(ContainerResource, small ? 16 : 32);
+    public static IntPtr GetContainerIcon(bool active, bool small)
+        => GetIcon(active ? ContainerActiveResource : ContainerInactiveResource, small ? 16 : 32);
 
-    public static IntPtr GetVolumeIcon(bool small) => GetIcon(VolumeResource, small ? 16 : 32);
+    public static IntPtr GetVolumeIcon(bool active, bool small)
+        => GetIcon(active ? VolumeActiveResource : VolumeInactiveResource, small ? 16 : 32);
 
     private static IntPtr GetIcon(string resourceName, int size)
     {

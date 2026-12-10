@@ -25,8 +25,25 @@ public sealed class DockerVolumeCatalog : IVolumeCatalog
         ];
 
         var output = _console.Execute(commands);
+        var activeVolumes = GetActiveVolumeNames();
 
-        return DockerVolumeCatalogParser.Parse(output, _logger).ToList();
+        return DockerVolumeCatalogParser.Parse(output, _logger, activeVolumes).ToList();
+    }
+
+    private HashSet<string> GetActiveVolumeNames()
+    {
+        var output = _console.Execute(["ps", "--format", "{{.Mounts}}"]);
+        if (string.IsNullOrWhiteSpace(output))
+            return [];
+
+        var active = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            foreach (var mount in line.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                active.Add(mount);
+        }
+
+        return active;
     }
 }
 
@@ -34,7 +51,7 @@ public static class DockerVolumeCatalogParser
 {
     private const char Separator = '|';
 
-    public static IEnumerable<VolumeLocation> Parse(string? inspectOutput, ILogger? logger = null)
+    public static IEnumerable<VolumeLocation> Parse(string? inspectOutput, ILogger? logger = null, IReadOnlySet<string>? activeVolumes = null)
     {
         if (string.IsNullOrWhiteSpace(inspectOutput))
             return [];
@@ -49,7 +66,8 @@ public static class DockerVolumeCatalogParser
 
             try
             {
-                result.Add(new VolumeLocation(name, VolumePathMapper.ToWindowsPath(mountpoint)));
+                var isActive = activeVolumes?.Contains(name) ?? false;
+                result.Add(new VolumeLocation(name, VolumePathMapper.ToWindowsPath(mountpoint), isActive));
             }
             catch (ArgumentException ex)
             {

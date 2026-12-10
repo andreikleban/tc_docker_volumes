@@ -173,15 +173,17 @@ public class DockerPluginRoutingTests : IDisposable
     {
         // Act
         var rootIcon = _plugin.ExtractIcon(@"\", small: true);
+        var parentIcon = _plugin.ExtractIcon(@"\..", small: true);
         var containerIcon = _plugin.ExtractIcon(@"\nginx", small: true);
         var volumeIcon = _plugin.ExtractIcon(@"\app", small: true);
         var nestedIcon = _plugin.ExtractIcon(@"\app\file.txt", small: true);
 
         // Assert
+        rootIcon.Should().Be(IntPtr.Zero);
+        parentIcon.Should().Be(IntPtr.Zero);
+
         if (OperatingSystem.IsWindows())
         {
-            rootIcon.Should().NotBe(IntPtr.Zero);
-            rootIcon.Should().Be(containerIcon);
             containerIcon.Should().NotBe(IntPtr.Zero);
             volumeIcon.Should().NotBe(IntPtr.Zero);
             containerIcon.Should().NotBe(volumeIcon);

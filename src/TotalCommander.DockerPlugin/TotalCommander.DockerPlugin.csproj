@@ -10,7 +10,11 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\container.ico"/>
+    <EmbeddedResource Include="Resources\container_active.ico"/>
+    <EmbeddedResource Include="Resources\container_inactive.ico"/>
     <EmbeddedResource Include="Resources\volume.ico"/>
+    <EmbeddedResource Include="Resources\volume_active.ico"/>
+    <EmbeddedResource Include="Resources\volume_inactive.ico"/>
   </ItemGroup>
 
   <Target Name="ConfigGenerator" AfterTargets="Publish">

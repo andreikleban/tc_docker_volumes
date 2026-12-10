@@ -68,15 +68,12 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
     public IntPtr ExtractIcon(string remoteName, bool small)
     {
         var parsed = VolumePath.Parse(remoteName);
-        if (parsed.VolumeName is null)
-            return IconLoader.GetContainerIcon(small);
-
-        if (!string.IsNullOrEmpty(parsed.RelativePath))
+        if (parsed.VolumeName is null or ".." || !string.IsNullOrEmpty(parsed.RelativePath))
             return IntPtr.Zero;
 
-        return TryGetVolume(parsed.VolumeName, out _)
-            ? IconLoader.GetVolumeIcon(small)
-            : IconLoader.GetContainerIcon(small);
+        return TryGetVolume(parsed.VolumeName, out var volume)
+            ? IconLoader.GetVolumeIcon(volume.IsActive, small)
+            : IconLoader.GetContainerIcon(active: true, small);
     }
 
     void IFileHub.Create(string path)
