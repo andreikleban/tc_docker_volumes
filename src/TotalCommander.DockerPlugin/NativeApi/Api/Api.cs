@@ -94,4 +94,12 @@ public static class Api
 
         return s_bridge.RenameOrMove(Marshal.PtrToStringAuto(oldName), Marshal.PtrToStringAuto(newName), copyFlag);
     }
+
+    [UnmanagedCallersOnly(EntryPoint = "FsExtractCustomIcon")]
+    public static int ExtractCustomIcon(IntPtr remoteName, int extractFlags, IntPtr theIcon)
+        => s_bridge.ExtractCustomIcon(Marshal.PtrToStringAuto(remoteName), extractFlags, theIcon);
+
+    [UnmanagedCallersOnly(EntryPoint = "FsExtractCustomIconW")]
+    public static int ExtractCustomIconW(IntPtr remoteName, int extractFlags, IntPtr theIcon)
+        => s_bridge.ExtractCustomIcon(Marshal.PtrToStringAuto(remoteName), extractFlags, theIcon);
 }

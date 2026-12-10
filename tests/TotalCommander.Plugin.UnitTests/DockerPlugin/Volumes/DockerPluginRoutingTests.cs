@@ -12,7 +12,6 @@ using TotalCommander.Plugin.FileSystem.Native.Bridge.Models;
 using Xunit;
 using DockerPathType = TotalCommander.DockerPlugin.Infrastructure.Path.Path;
 using DockerPluginType = TotalCommander.DockerPlugin.Plugin.DockerPlugin;
-using ModelDirectory = TotalCommander.Plugin.FileSystem.Models.Directory;
 using ModelEntry = TotalCommander.Plugin.FileSystem.Models.Entry;
 
 namespace TotalCommander.Plugin.UnitTests.DockerPlugin.Volumes;
@@ -41,24 +40,14 @@ public class DockerPluginRoutingTests : IDisposable
     }
 
     [Fact]
-    public void EnumerateEntries_ShouldListContainersAndVolumesFolder_AtRoot()
+    public void EnumerateEntries_ShouldListContainersAndVolumesTogether_AtRoot()
     {
         // Act
         var names = _plugin.EnumerateEntries(@"\").Select(e => e.Name).ToList();
 
         // Assert
         names.Should().Contain("nginx");
-        names.Should().Contain("volumes");
-    }
-
-    [Fact]
-    public void EnumerateEntries_ShouldListVolumeNames_UnderVolumesFolder()
-    {
-        // Act
-        var entries = _plugin.EnumerateEntries(@"\volumes").ToList();
-
-        // Assert
-        entries.Should().ContainSingle().Which.Should().BeOfType<ModelDirectory>().Which.Name.Should().Be("app");
+        names.Should().Contain("app");
     }
 
     [Fact]
@@ -68,7 +57,7 @@ public class DockerPluginRoutingTests : IDisposable
         File.WriteAllText(Path.Combine(_volumeData, "data.txt"), "x");
 
         // Act
-        var names = _plugin.EnumerateEntries(@"\volumes\app").Select(e => e.Name).ToList();
+        var names = _plugin.EnumerateEntries(@"\app").Select(e => e.Name).ToList();
 
         // Assert
         names.Should().ContainSingle().Which.Should().Be("data.txt");
@@ -82,14 +71,13 @@ public class DockerPluginRoutingTests : IDisposable
 
         // Assert
         _executor.EnumeratedContainers.Should().ContainSingle().Which.Should().Be("nginx");
-        _catalog.ListCalls.Should().Be(0);
     }
 
     [Fact]
     public void IFileHub_Create_ShouldCreateFile_InsideVolume()
     {
         // Act
-        ((IFileHub)_plugin).Create(@"\volumes\app\new.txt");
+        ((IFileHub)_plugin).Create(@"\app\new.txt");
 
         // Assert
         File.Exists(Path.Combine(_volumeData, "new.txt")).Should().BeTrue();
@@ -103,7 +91,7 @@ public class DockerPluginRoutingTests : IDisposable
         File.WriteAllText(file, "precious");
 
         // Act
-        ((IFileHub)_plugin).Delete(@"\volumes\app\data.txt");
+        ((IFileHub)_plugin).Delete(@"\app\data.txt");
 
         // Assert
         File.ReadAllText(file).Should().Be("precious");
@@ -118,7 +106,7 @@ public class DockerPluginRoutingTests : IDisposable
         File.WriteAllText(Path.Combine(dir, "data.txt"), "precious");
 
         // Act
-        ((IDirectoryHub)_plugin).Delete(@"\volumes\app\dir");
+        ((IDirectoryHub)_plugin).Delete(@"\app\dir");
 
         // Assert
         File.ReadAllText(Path.Combine(dir, "data.txt")).Should().Be("precious");
@@ -135,7 +123,7 @@ public class DockerPluginRoutingTests : IDisposable
         try
         {
             // Act
-            var result = _plugin.Move(@"\volumes\app\m.txt", local, overwrite: true, Direction.Out);
+            var result = _plugin.Move(@"\app\m.txt", local, overwrite: true, Direction.Out);
 
             // Assert
             result.Should().Be(CopyResult.Success);
@@ -152,7 +140,7 @@ public class DockerPluginRoutingTests : IDisposable
     public void Execute_ShouldReturnError_ForVolumePath()
     {
         // Act
-        var result = _plugin.Execute(@"\volumes\app", "ls");
+        var result = _plugin.Execute(@"\app", "ls");
 
         // Assert
         result.Should().Be(ExecuteResult.Error);
@@ -168,7 +156,7 @@ public class DockerPluginRoutingTests : IDisposable
         try
         {
             // Act
-            var result = _plugin.Copy(local, @"\volumes\app\copied.txt", overwrite: true, Direction.In);
+            var result = _plugin.Copy(local, @"\app\copied.txt", overwrite: true, Direction.In);
 
             // Assert
             result.Should().Be(CopyResult.Success);
@@ -178,6 +166,25 @@ public class DockerPluginRoutingTests : IDisposable
         {
             File.Delete(local);
         }
+    }
+
+    [Fact]
+    public void ExtractIcon_ShouldReturnDifferentIcons_ForContainerAndVolume_AndZeroForNestedPaths()
+    {
+        // Act
+        var containerIcon = _plugin.ExtractIcon(@"\nginx", small: true);
+        var volumeIcon = _plugin.ExtractIcon(@"\app", small: true);
+        var nestedIcon = _plugin.ExtractIcon(@"\app\file.txt", small: true);
+
+        // Assert
+        if (OperatingSystem.IsWindows())
+        {
+            containerIcon.Should().NotBe(IntPtr.Zero);
+            volumeIcon.Should().NotBe(IntPtr.Zero);
+            containerIcon.Should().NotBe(volumeIcon);
+        }
+
+        nestedIcon.Should().Be(IntPtr.Zero);
     }
 
     private sealed class FakeCatalog(IEnumerable<VolumeLocation> volumes) : IVolumeCatalog

@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using TotalCommander.Plugin.FileSystem.Interface;
 using TotalCommander.Plugin.FileSystem.Interface.Extensions;
 using TotalCommander.Plugin.FileSystem.Interface.Extensions.Models;
@@ -207,5 +208,26 @@ public sealed class Bridge(IFileSystemPlugin plugin)
             CopyResult.Exists => NativeConstants.FileExists,
             _ => 0
         };
+    }
+
+    public int ExtractCustomIcon(string? remoteName, int extractFlags, IntPtr theIcon)
+    {
+        const int useDefault = 0;
+        const int extracted = 1;
+        const int flagSmall = 1;
+
+        if (string.IsNullOrEmpty(remoteName) || theIcon == IntPtr.Zero)
+            return useDefault;
+
+        if (plugin is not IIconHub hub)
+            return useDefault;
+
+        var small = (extractFlags & flagSmall) != 0;
+        var iconHandle = hub.ExtractIcon(remoteName, small);
+        if (iconHandle == IntPtr.Zero)
+            return useDefault;
+
+        Marshal.WriteIntPtr(theIcon, iconHandle);
+        return extracted;
     }
 }
