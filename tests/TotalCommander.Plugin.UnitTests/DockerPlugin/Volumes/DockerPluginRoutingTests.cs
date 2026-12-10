@@ -84,32 +84,36 @@ public class DockerPluginRoutingTests : IDisposable
     }
 
     [Fact]
-    public void IFileHub_Delete_ShouldNotRemoveVolumeFile()
+    public void IFileHub_Delete_ShouldRemoveVolumeFile()
     {
         // Arrange
         var file = Path.Combine(_volumeData, "data.txt");
-        File.WriteAllText(file, "precious");
+        File.WriteAllText(file, "temp");
 
         // Act
         ((IFileHub)_plugin).Delete(@"\app\data.txt");
 
         // Assert
-        File.ReadAllText(file).Should().Be("precious");
+        File.Exists(file).Should().BeFalse();
     }
 
     [Fact]
-    public void IDirectoryHub_Delete_ShouldNotRemoveVolumeDirectoryContent()
+    public void IDirectoryHub_Delete_ShouldRemoveEmptyVolumeDirectory_AndKeepNonEmpty()
     {
         // Arrange
-        var dir = Path.Combine(_volumeData, "dir");
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "data.txt"), "precious");
+        var emptyDir = Path.Combine(_volumeData, "empty");
+        var nonEmptyDir = Path.Combine(_volumeData, "nonempty");
+        Directory.CreateDirectory(emptyDir);
+        Directory.CreateDirectory(nonEmptyDir);
+        File.WriteAllText(Path.Combine(nonEmptyDir, "keep.txt"), "precious");
 
         // Act
-        ((IDirectoryHub)_plugin).Delete(@"\app\dir");
+        ((IDirectoryHub)_plugin).Delete(@"\app\empty");
+        ((IDirectoryHub)_plugin).Delete(@"\app\nonempty");
 
         // Assert
-        File.ReadAllText(Path.Combine(dir, "data.txt")).Should().Be("precious");
+        Directory.Exists(emptyDir).Should().BeFalse();
+        File.ReadAllText(Path.Combine(nonEmptyDir, "keep.txt")).Should().Be("precious");
     }
 
     [Fact]

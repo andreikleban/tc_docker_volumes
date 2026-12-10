@@ -168,6 +168,7 @@ public sealed class Bridge(IFileSystemPlugin plugin)
             return copyResult switch
             {
                 CopyResult.Exists => NativeConstants.FileExists,
+                CopyResult.Error => NativeConstants.FileWriteError,
                 _ => 0
             };
         }
@@ -179,6 +180,7 @@ public sealed class Bridge(IFileSystemPlugin plugin)
             return copyResult switch
             {
                 CopyResult.Exists => NativeConstants.FileExists,
+                CopyResult.Error => NativeConstants.FileWriteError,
                 _ => 0
             };
         }
@@ -206,6 +208,7 @@ public sealed class Bridge(IFileSystemPlugin plugin)
         return result switch
         {
             CopyResult.Exists => NativeConstants.FileExists,
+            CopyResult.Error => NativeConstants.FileWriteError,
             _ => 0
         };
     }

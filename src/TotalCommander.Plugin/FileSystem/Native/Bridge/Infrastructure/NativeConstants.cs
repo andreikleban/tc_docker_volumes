@@ -10,5 +10,7 @@ public static class NativeConstants
 
     public const int FileExists = 1;
 
+    public const int FileWriteError = 4;
+
     public const int FsNotSupported = -1;
 }

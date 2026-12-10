@@ -62,6 +62,34 @@ public sealed class VolumeFileSystem
         }
     }
 
+    public void DeleteFile(string absolutePath)
+    {
+        try
+        {
+            if (File.Exists(absolutePath))
+                File.Delete(absolutePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError($"DeleteFile: '{absolutePath}': {ex.Message}");
+        }
+    }
+
+    // Non-recursive: Total Commander deletes directory contents file-by-file before calling FsRemoveDir.
+    // Leaving non-empty directories intact prevents silent data loss if an earlier file operation failed.
+    public void DeleteDirectory(string absolutePath)
+    {
+        try
+        {
+            if (Directory.Exists(absolutePath))
+                Directory.Delete(absolutePath, recursive: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError($"DeleteDirectory: '{absolutePath}': {ex.Message}");
+        }
+    }
+
     public void Delete(string absolutePath)
     {
         try

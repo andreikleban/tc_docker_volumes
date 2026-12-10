@@ -89,13 +89,15 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         _dockerExecutor.CreateFile(Path.Parse(path));
     }
 
-    // Deleting inside volumes is disabled. Total Commander deletes folder contents itself before
-    // calling RemoveDir, and it treats a failed transfer as a success, so a delete here can wipe
-    // data that was never copied. Data stays intact; the item simply remains.
     void IFileHub.Delete(string path)
     {
         if (IsVolumePath(path))
+        {
+            var absolute = ResolveMutable(path);
+            if (absolute is not null)
+                _volumes.DeleteFile(absolute);
             return;
+        }
 
         _dockerExecutor.DeleteFile(Path.Parse(path));
     }
@@ -103,7 +105,12 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
     void IDirectoryHub.Delete(string path)
     {
         if (IsVolumePath(path))
+        {
+            var absolute = ResolveMutable(path);
+            if (absolute is not null)
+                _volumes.DeleteDirectory(absolute);
             return;
+        }
 
         _dockerExecutor.DeleteDirectory(Path.Parse(path));
     }
