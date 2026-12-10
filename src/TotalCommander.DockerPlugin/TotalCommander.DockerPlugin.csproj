@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <ApplicationIcon>Resources\container.ico</ApplicationIcon>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\TotalCommander.Plugin\TotalCommander.Plugin.csproj"/>
   </ItemGroup>

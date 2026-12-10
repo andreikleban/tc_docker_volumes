@@ -172,6 +172,7 @@ public class DockerPluginRoutingTests : IDisposable
     public void ExtractIcon_ShouldReturnDifferentIcons_ForContainerAndVolume_AndZeroForNestedPaths()
     {
         // Act
+        var rootIcon = _plugin.ExtractIcon(@"\", small: true);
         var containerIcon = _plugin.ExtractIcon(@"\nginx", small: true);
         var volumeIcon = _plugin.ExtractIcon(@"\app", small: true);
         var nestedIcon = _plugin.ExtractIcon(@"\app\file.txt", small: true);
@@ -179,6 +180,8 @@ public class DockerPluginRoutingTests : IDisposable
         // Assert
         if (OperatingSystem.IsWindows())
         {
+            rootIcon.Should().NotBe(IntPtr.Zero);
+            rootIcon.Should().Be(containerIcon);
             containerIcon.Should().NotBe(IntPtr.Zero);
             volumeIcon.Should().NotBe(IntPtr.Zero);
             containerIcon.Should().NotBe(volumeIcon);
