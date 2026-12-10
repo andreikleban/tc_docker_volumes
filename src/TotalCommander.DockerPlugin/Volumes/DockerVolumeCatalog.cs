@@ -25,25 +25,38 @@ public sealed class DockerVolumeCatalog : IVolumeCatalog
         ];
 
         var output = _console.Execute(commands);
-        var activeVolumes = GetActiveVolumeNames();
+        var activeVolumes = GetActiveVolumeContainers();
 
         return DockerVolumeCatalogParser.Parse(output, _logger, activeVolumes).ToList();
     }
 
-    private HashSet<string> GetActiveVolumeNames()
+    private Dictionary<string, string> GetActiveVolumeContainers()
     {
-        var output = _console.Execute(["ps", "--format", "{{.Mounts}}"]);
+        var output = _console.Execute(["ps", "--format", "{{.Names}}|{{.Mounts}}"]);
         if (string.IsNullOrWhiteSpace(output))
             return [];
 
-        var active = new HashSet<string>(StringComparer.Ordinal);
+        var active = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            foreach (var mount in line.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                active.Add(mount);
+            var parts = line.Split('|', 2);
+            if (parts is not [var containerName, var mounts] || string.IsNullOrEmpty(mounts))
+                continue;
+
+            foreach (var mount in mounts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!active.TryGetValue(mount, out var list))
+                {
+                    list = [];
+                    active[mount] = list;
+                }
+
+                if (!list.Contains(containerName))
+                    list.Add(containerName);
+            }
         }
 
-        return active;
+        return active.ToDictionary(kv => kv.Key, kv => string.Join(", ", kv.Value), StringComparer.Ordinal);
     }
 }
 
@@ -51,7 +64,10 @@ public static class DockerVolumeCatalogParser
 {
     private const char Separator = '|';
 
-    public static IEnumerable<VolumeLocation> Parse(string? inspectOutput, ILogger? logger = null, IReadOnlySet<string>? activeVolumes = null)
+    public static IEnumerable<VolumeLocation> Parse(
+        string? inspectOutput,
+        ILogger? logger = null,
+        IReadOnlyDictionary<string, string>? activeVolumeContainers = null)
     {
         if (string.IsNullOrWhiteSpace(inspectOutput))
             return [];
@@ -66,8 +82,9 @@ public static class DockerVolumeCatalogParser
 
             try
             {
-                var isActive = activeVolumes?.Contains(name) ?? false;
-                result.Add(new VolumeLocation(name, VolumePathMapper.ToWindowsPath(mountpoint), isActive));
+                string? containerName = null;
+                var isActive = activeVolumeContainers?.TryGetValue(name, out containerName) ?? false;
+                result.Add(new VolumeLocation(name, VolumePathMapper.ToWindowsPath(mountpoint), isActive, containerName));
             }
             catch (ArgumentException ex)
             {

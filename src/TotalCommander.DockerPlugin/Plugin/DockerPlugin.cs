@@ -231,7 +231,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
         return containers
             .Cast<Entry>()
-            .Concat(volumes.Values.Select(v => (Entry)new ModelDirectory(v.Name)));
+            .Concat(volumes.Values.Select(v => (Entry)new ModelDirectory(v.DisplayName)));
     }
 
     private Dictionary<string, VolumeLocation> RefreshVolumeCache(HashSet<string>? containerNames = null)
@@ -239,10 +239,10 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         var map = new Dictionary<string, VolumeLocation>(StringComparer.Ordinal);
         foreach (var volume in _volumeCatalog.List())
         {
-            if (containerNames is not null && containerNames.Contains(volume.Name))
+            if (containerNames is not null && containerNames.Contains(volume.DisplayName))
                 continue;
 
-            map[volume.Name] = volume;
+            map[volume.DisplayName] = volume;
         }
 
         lock (_volumeLock)
