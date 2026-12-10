@@ -21,6 +21,12 @@ public static class IconLoader
     public static IntPtr GetVolumeIcon(bool active, bool small)
         => GetIcon(active ? VolumeActiveResource : VolumeInactiveResource, small ? 16 : 32);
 
+    public static IntPtr GetContainersFolderIcon(bool small)
+        => GetIcon("TotalCommander.DockerPlugin.Resources.folder_containers.ico", small ? 16 : 32);
+
+    public static IntPtr GetVolumesFolderIcon(bool small)
+        => GetIcon("TotalCommander.DockerPlugin.Resources.folder_volumes.ico", small ? 16 : 32);
+
     private static IntPtr GetIcon(string resourceName, int size)
     {
         if (!OperatingSystem.IsWindows())

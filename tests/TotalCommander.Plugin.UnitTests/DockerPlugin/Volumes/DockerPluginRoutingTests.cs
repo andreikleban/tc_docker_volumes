@@ -40,14 +40,33 @@ public class DockerPluginRoutingTests : IDisposable
     }
 
     [Fact]
-    public void EnumerateEntries_ShouldListContainersAndVolumesTogether_AtRoot()
+    public void EnumerateEntries_ShouldListContainersAndVolumesFolders_AtRoot()
     {
         // Act
         var names = _plugin.EnumerateEntries(@"\").Select(e => e.Name).ToList();
 
         // Assert
-        names.Should().Contain("nginx");
-        names.Should().Contain("app");
+        names.Should().BeEquivalentTo(new[] { "containers", "volumes" });
+    }
+
+    [Fact]
+    public void EnumerateEntries_ShouldListContainers_InsideContainersFolder()
+    {
+        // Act
+        var names = _plugin.EnumerateEntries(@"\containers").Select(e => e.Name).ToList();
+
+        // Assert
+        names.Should().ContainSingle().Which.Should().Be("nginx");
+    }
+
+    [Fact]
+    public void EnumerateEntries_ShouldListVolumeDisplayNames_InsideVolumesFolder()
+    {
+        // Act
+        var names = _plugin.EnumerateEntries(@"\volumes").Select(e => e.Name).ToList();
+
+        // Assert
+        names.Should().ContainSingle().Which.Should().Be("app");
     }
 
     [Fact]
@@ -57,7 +76,7 @@ public class DockerPluginRoutingTests : IDisposable
         File.WriteAllText(Path.Combine(_volumeData, "data.txt"), "x");
 
         // Act
-        var names = _plugin.EnumerateEntries(@"\app").Select(e => e.Name).ToList();
+        var names = _plugin.EnumerateEntries(@"\volumes\app").Select(e => e.Name).ToList();
 
         // Assert
         names.Should().ContainSingle().Which.Should().Be("data.txt");
@@ -67,7 +86,7 @@ public class DockerPluginRoutingTests : IDisposable
     public void EnumerateEntries_ShouldUseContainerExecutor_ForContainerPath()
     {
         // Act
-        _plugin.EnumerateEntries(@"\nginx\etc");
+        _plugin.EnumerateEntries(@"\containers\nginx\etc");
 
         // Assert
         _executor.EnumeratedContainers.Should().ContainSingle().Which.Should().Be("nginx");
@@ -77,7 +96,7 @@ public class DockerPluginRoutingTests : IDisposable
     public void IFileHub_Create_ShouldCreateFile_InsideVolume()
     {
         // Act
-        ((IFileHub)_plugin).Create(@"\app\new.txt");
+        ((IFileHub)_plugin).Create(@"\volumes\app\new.txt");
 
         // Assert
         File.Exists(Path.Combine(_volumeData, "new.txt")).Should().BeTrue();
@@ -91,7 +110,7 @@ public class DockerPluginRoutingTests : IDisposable
         File.WriteAllText(file, "temp");
 
         // Act
-        ((IFileHub)_plugin).Delete(@"\app\data.txt");
+        ((IFileHub)_plugin).Delete(@"\volumes\app\data.txt");
 
         // Assert
         File.Exists(file).Should().BeFalse();
@@ -108,8 +127,8 @@ public class DockerPluginRoutingTests : IDisposable
         File.WriteAllText(Path.Combine(nonEmptyDir, "keep.txt"), "precious");
 
         // Act
-        ((IDirectoryHub)_plugin).Delete(@"\app\empty");
-        ((IDirectoryHub)_plugin).Delete(@"\app\nonempty");
+        ((IDirectoryHub)_plugin).Delete(@"\volumes\app\empty");
+        ((IDirectoryHub)_plugin).Delete(@"\volumes\app\nonempty");
 
         // Assert
         Directory.Exists(emptyDir).Should().BeFalse();
@@ -127,7 +146,7 @@ public class DockerPluginRoutingTests : IDisposable
         try
         {
             // Act
-            var result = _plugin.Move(@"\app\m.txt", local, overwrite: true, Direction.Out);
+            var result = _plugin.Move(@"\volumes\app\m.txt", local, overwrite: true, Direction.Out);
 
             // Assert
             result.Should().Be(CopyResult.Success);
@@ -144,7 +163,7 @@ public class DockerPluginRoutingTests : IDisposable
     public void Execute_ShouldReturnError_ForVolumePath()
     {
         // Act
-        var result = _plugin.Execute(@"\app", "ls");
+        var result = _plugin.Execute(@"\volumes\app", "ls");
 
         // Assert
         result.Should().Be(ExecuteResult.Error);
@@ -160,7 +179,7 @@ public class DockerPluginRoutingTests : IDisposable
         try
         {
             // Act
-            var result = _plugin.Copy(local, @"\app\copied.txt", overwrite: true, Direction.In);
+            var result = _plugin.Copy(local, @"\volumes\app\copied.txt", overwrite: true, Direction.In);
 
             // Assert
             result.Should().Be(CopyResult.Success);
@@ -178,22 +197,26 @@ public class DockerPluginRoutingTests : IDisposable
         // Act
         var rootIcon = _plugin.ExtractIcon(@"\", small: true);
         var parentIcon = _plugin.ExtractIcon(@"\..", small: true);
-        var containerIcon = _plugin.ExtractIcon(@"\nginx", small: true);
-        var volumeIcon = _plugin.ExtractIcon(@"\app", small: true);
-        var nestedIcon = _plugin.ExtractIcon(@"\app\file.txt", small: true);
+        var containerIcon = _plugin.ExtractIcon(@"\containers\nginx", small: true);
+        var volumeIcon = _plugin.ExtractIcon(@"\volumes\app", small: true);
+        var nestedIcon = _plugin.ExtractIcon(@"\volumes\app\file.txt", small: true);
+        var containersFolderIcon = _plugin.ExtractIcon(@"\containers", small: true);
+        var volumesFolderIcon = _plugin.ExtractIcon(@"\volumes", small: true);
 
         // Assert
-        rootIcon.Should().Be(IntPtr.Zero);
         parentIcon.Should().Be(IntPtr.Zero);
+        nestedIcon.Should().Be(IntPtr.Zero);
 
         if (OperatingSystem.IsWindows())
         {
+            rootIcon.Should().NotBe(IntPtr.Zero);
+            containersFolderIcon.Should().NotBe(IntPtr.Zero);
+            volumesFolderIcon.Should().NotBe(IntPtr.Zero);
             containerIcon.Should().NotBe(IntPtr.Zero);
             volumeIcon.Should().NotBe(IntPtr.Zero);
+            containersFolderIcon.Should().NotBe(volumesFolderIcon);
             containerIcon.Should().NotBe(volumeIcon);
         }
-
-        nestedIcon.Should().Be(IntPtr.Zero);
     }
 
     private sealed class FakeCatalog(IEnumerable<VolumeLocation> volumes) : IVolumeCatalog
@@ -229,3 +252,5 @@ public class DockerPluginRoutingTests : IDisposable
         public CopyResult Rename(DockerPathType source, DockerPathType destination, bool overwrite) => CopyResult.Success;
     }
 }
+
+

@@ -15,6 +15,8 @@
     <EmbeddedResource Include="Resources\volume.ico"/>
     <EmbeddedResource Include="Resources\volume_active.ico"/>
     <EmbeddedResource Include="Resources\volume_inactive.ico"/>
+    <EmbeddedResource Include="Resources\folder_containers.ico"/>
+    <EmbeddedResource Include="Resources\folder_volumes.ico"/>
   </ItemGroup>
 
   <Target Name="ConfigGenerator" AfterTargets="Publish">

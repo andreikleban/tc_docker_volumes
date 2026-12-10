@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -15,8 +15,19 @@ using ModelDirectory = TotalCommander.Plugin.FileSystem.Models.Directory;
 
 namespace TotalCommander.DockerPlugin.Plugin;
 
+// Plugin layout:
+//   \                      -> folders "containers" and "volumes"
+//   \containers\           -> running containers
+//   \containers\<name>\... -> container filesystem
+//   \volumes\              -> volumes (name plus active container in parentheses)
+//   \volumes\<name>\...    -> volume filesystem
 public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, IExecutionHub, IMoveHub, IIconHub
 {
+    private const string ContainersArea = "containers";
+    private const string VolumesArea = "volumes";
+    private const char Separator = '\\';
+    private const string Root = "\\";
+
     private readonly IDockerExecutor _dockerExecutor;
 
     private readonly IVolumeCatalog _volumeCatalog;
@@ -43,18 +54,18 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
     public IEnumerable<Entry> EnumerateEntries(string path)
     {
-        var parsed = Path.Parse(path);
+        var (area, rest) = SplitArea(path);
 
-        if (parsed.Container is null)
-            return EnumerateRoot();
+        if (area is null)
+            return RootFolders();
 
-        if (TryGetVolume(parsed.Container.Name, out _))
-        {
-            var absolute = ResolveVolume(path);
-            return absolute is null ? [] : _volumes.Enumerate(absolute);
-        }
+        if (IsArea(area, ContainersArea))
+            return EnumerateContainers(rest);
 
-        return _dockerExecutor.EnumerateContainer(parsed);
+        if (IsArea(area, VolumesArea))
+            return EnumerateVolumes(path, rest);
+
+        return [];
     }
 
     public void Init()
@@ -67,13 +78,32 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
     public IntPtr ExtractIcon(string remoteName, bool small)
     {
-        var parsed = VolumePath.Parse(remoteName);
-        if (parsed.VolumeName is null or ".." || !string.IsNullOrEmpty(parsed.RelativePath))
-            return IntPtr.Zero;
+        var (area, rest) = SplitArea(remoteName);
+        var depth = Depth(rest);
 
-        return TryGetVolume(parsed.VolumeName, out var volume)
-            ? IconLoader.GetVolumeIcon(volume.IsActive, small)
-            : IconLoader.GetContainerIcon(active: true, small);
+        if (area is null)
+            return IconLoader.GetContainerIcon(active: true, small);
+
+        if (IsArea(area, ContainersArea))
+        {
+            return depth switch
+            {
+                0 => IconLoader.GetContainersFolderIcon(small),
+                1 => IconLoader.GetContainerIcon(active: true, small),
+                _ => IntPtr.Zero,
+            };
+        }
+
+        if (IsArea(area, VolumesArea))
+        {
+            if (depth == 0)
+                return IconLoader.GetVolumesFolderIcon(small);
+
+            if (depth == 1 && TryGetVolume(VolumePath.Parse(rest).VolumeName!, out var volume))
+                return IconLoader.GetVolumeIcon(volume.IsActive, small);
+        }
+
+        return IntPtr.Zero;
     }
 
     void IFileHub.Create(string path)
@@ -86,7 +116,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.CreateFile(Path.Parse(path));
+        _dockerExecutor.CreateFile(ContainerPath(path));
     }
 
     void IFileHub.Delete(string path)
@@ -99,7 +129,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.DeleteFile(Path.Parse(path));
+        _dockerExecutor.DeleteFile(ContainerPath(path));
     }
 
     void IDirectoryHub.Delete(string path)
@@ -112,7 +142,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.DeleteDirectory(Path.Parse(path));
+        _dockerExecutor.DeleteDirectory(ContainerPath(path));
     }
 
     void IDirectoryHub.Create(string path)
@@ -125,7 +155,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.CreateDirectory(Path.Parse(path));
+        _dockerExecutor.CreateDirectory(ContainerPath(path));
     }
 
     public ExecuteResult Execute(string path, string command)
@@ -133,7 +163,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         if (IsVolumePath(path))
             return ExecuteResult.Error;
 
-        return _dockerExecutor.Execute(Path.Parse(path), command);
+        return _dockerExecutor.Execute(ContainerPath(path), command);
     }
 
     void IFileHub.Open(string path)
@@ -148,7 +178,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
         var localPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetFileName(path));
 
-        var source = Path.Parse(path);
+        var source = ContainerPath(path);
         var destination = new Path(Container: null, LocalPath: localPath);
 
         var copyResult = _dockerExecutor.Copy(source, destination, overwrite: true, Direction.Out);
@@ -166,13 +196,13 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         var sourcePath = direction switch
         {
             Direction.In => new Path(Container: null, LocalPath: source),
-            Direction.Out or Direction.Inter => Path.Parse(source),
+            Direction.Out or Direction.Inter => ContainerPath(source),
             _ => null,
         };
 
         var destinationPath = direction switch
         {
-            Direction.In or Direction.Inter => Path.Parse(destination),
+            Direction.In or Direction.Inter => ContainerPath(destination),
             Direction.Out => new Path(Container: null, LocalPath: destination),
             _ => null,
         };
@@ -187,7 +217,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
     {
         if (IsVolumeTransfer(source, destination, direction))
         {
-            // Moving out of a volume only copies: the volume source is never removed (see Delete).
+            // Moving out of a volume only copies: the volume source is never removed by the plugin.
             // Moving into a volume removes the local source only after a successful copy.
             return IsVolumePath(source)
                 ? VolumeTransfer(source, destination, direction, (s, d) => _volumes.Copy(s, d, overwrite))
@@ -197,13 +227,13 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         var sourcePath = direction switch
         {
             Direction.In => new Path(Container: null, LocalPath: source),
-            Direction.Out or Direction.Inter => Path.Parse(source),
+            Direction.Out or Direction.Inter => ContainerPath(source),
             _ => null,
         };
 
         var destinationPath = direction switch
         {
-            Direction.In or Direction.Inter => Path.Parse(destination),
+            Direction.In or Direction.Inter => ContainerPath(destination),
             Direction.Out => new Path(Container: null, LocalPath: destination),
             _ => null,
         };
@@ -226,31 +256,38 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return _volumes.Rename(absoluteSource, absoluteDestination, overwrite);
         }
 
-        return _dockerExecutor.Rename(Path.Parse(source), Path.Parse(destination), overwrite);
+        return _dockerExecutor.Rename(ContainerPath(source), ContainerPath(destination), overwrite);
     }
 
-    private IEnumerable<Entry> EnumerateRoot()
+    private static IEnumerable<Entry> RootFolders() =>
+    [
+        new ModelDirectory(ContainersArea),
+        new ModelDirectory(VolumesArea),
+    ];
+
+    private IEnumerable<Entry> EnumerateContainers(string rest)
     {
-        var containers = _dockerExecutor.EnumerateContainers().ToList();
-        var containerNames = new HashSet<string>(containers.Select(c => c.Name), StringComparer.Ordinal);
+        var parsed = Path.Parse(rest);
 
-        var volumes = RefreshVolumeCache(containerNames);
-
-        return containers
-            .Cast<Entry>()
-            .Concat(volumes.Values.Select(v => (Entry)new ModelDirectory(v.DisplayName)));
+        return parsed.Container is null
+            ? _dockerExecutor.EnumerateContainers().Cast<Entry>()
+            : _dockerExecutor.EnumerateContainer(parsed);
     }
 
-    private Dictionary<string, VolumeLocation> RefreshVolumeCache(HashSet<string>? containerNames = null)
+    private IEnumerable<Entry> EnumerateVolumes(string path, string rest)
+    {
+        if (rest == Root)
+            return RefreshVolumeCache().Values.Select(v => (Entry)new ModelDirectory(v.DisplayName));
+
+        var absolute = ResolveVolume(path);
+        return absolute is null ? [] : _volumes.Enumerate(absolute);
+    }
+
+    private Dictionary<string, VolumeLocation> RefreshVolumeCache()
     {
         var map = new Dictionary<string, VolumeLocation>(StringComparer.Ordinal);
         foreach (var volume in _volumeCatalog.List())
-        {
-            if (containerNames is not null && containerNames.Contains(volume.DisplayName))
-                continue;
-
             map[volume.DisplayName] = volume;
-        }
 
         lock (_volumeLock)
         {
@@ -260,7 +297,7 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         return map;
     }
 
-    private bool TryGetVolume(string name, out VolumeLocation location)
+    private bool TryGetVolume(string displayName, out VolumeLocation location)
     {
         Dictionary<string, VolumeLocation>? cache;
         lock (_volumeLock)
@@ -270,13 +307,60 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
         cache ??= RefreshVolumeCache();
 
-        return cache.TryGetValue(name, out location!);
+        return cache.TryGetValue(displayName, out location!);
     }
 
-    private bool IsVolumePath(string path)
+    private static (string? Area, string Remainder) SplitArea(string path)
     {
-        var parsed = VolumePath.Parse(path);
-        return parsed.VolumeName is not null && TryGetVolume(parsed.VolumeName, out _);
+        var parts = path.Split(Separator, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return (null, Root);
+
+        var rest = parts.Length > 1
+            ? Separator.ToString() + string.Join(Separator, parts.Skip(1))
+            : Root;
+
+        return (parts[0], rest);
+    }
+
+    private static bool IsArea(string? area, string expected) =>
+        string.Equals(area, expected, StringComparison.OrdinalIgnoreCase);
+
+    private static int Depth(string rest) =>
+        rest == Root ? 0 : rest.Split(Separator, StringSplitOptions.RemoveEmptyEntries).Length;
+
+    private static Path ContainerPath(string path)
+    {
+        var (area, rest) = SplitArea(path);
+
+        return IsArea(area, ContainersArea) ? Path.Parse(rest) : Path.Parse(Root);
+    }
+
+    private bool IsVolumePath(string path) => IsArea(SplitArea(path).Area, VolumesArea);
+
+    // Resolves any path under a volume, including the volume root itself.
+    private string? ResolveVolume(string path)
+    {
+        if (!IsVolumePath(path))
+            return null;
+
+        var volumePath = VolumePath.Parse(SplitArea(path).Remainder);
+        if (volumePath.VolumeName is null || !TryGetVolume(volumePath.VolumeName, out var location))
+            return null;
+
+        return string.IsNullOrEmpty(volumePath.RelativePath)
+            ? location.WindowsPath
+            : System.IO.Path.Combine(location.WindowsPath, volumePath.RelativePath);
+    }
+
+    // Mutating operations never touch the volume root: volume management is out of scope.
+    private string? ResolveMutable(string path)
+    {
+        var parsed = VolumePath.Parse(SplitArea(path).Remainder);
+        if (parsed.VolumeName is null || string.IsNullOrEmpty(parsed.RelativePath))
+            return null;
+
+        return ResolveVolume(path);
     }
 
     // Files without an association (PG_VERSION, CURRENT, ...) make ShellExecute throw;
@@ -314,27 +398,5 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return CopyResult.Error;
 
         return operation(absoluteSource, absoluteDestination);
-    }
-
-    // Resolves any path under a volume, including the volume root itself.
-    private string? ResolveVolume(string path)
-    {
-        var volumePath = VolumePath.Parse(path);
-        if (volumePath.VolumeName is null || !TryGetVolume(volumePath.VolumeName, out var location))
-            return null;
-
-        return string.IsNullOrEmpty(volumePath.RelativePath)
-            ? location.WindowsPath
-            : System.IO.Path.Combine(location.WindowsPath, volumePath.RelativePath);
-    }
-
-    // Mutating operations never touch the volume root: volume management is out of scope.
-    private string? ResolveMutable(string path)
-    {
-        var parsed = VolumePath.Parse(path);
-        if (parsed.VolumeName is null || string.IsNullOrEmpty(parsed.RelativePath))
-            return null;
-
-        return ResolveVolume(path);
     }
 }
