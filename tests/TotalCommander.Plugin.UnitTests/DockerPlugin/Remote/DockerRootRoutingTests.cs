@@ -1,0 +1,214 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using FluentAssertions;
+using TotalCommander.DockerPlugin.Commander.Docker;
+using TotalCommander.DockerPlugin.Plugin;
+using TotalCommander.DockerPlugin.Plugin.Models;
+using TotalCommander.DockerPlugin.Remote;
+using TotalCommander.DockerPlugin.Volumes;
+using TotalCommander.Plugin.FileSystem.Interface.Extensions;
+using TotalCommander.Plugin.FileSystem.Interface.Extensions.Models;
+using TotalCommander.Plugin.FileSystem.Native.Bridge.Models;
+using Xunit;
+using DockerPathType = TotalCommander.DockerPlugin.Infrastructure.Path.Path;
+using DockerPluginType = TotalCommander.DockerPlugin.Plugin.DockerPlugin;
+using ModelEntry = TotalCommander.Plugin.FileSystem.Models.Entry;
+using ModelFile = TotalCommander.Plugin.FileSystem.Models.File;
+
+namespace TotalCommander.Plugin.UnitTests.DockerPlugin.Remote;
+
+public class DockerRootRoutingTests
+{
+    private const string Machine = "LOCALPC";
+    private const string ConnectItem = "Connect to remote docker...";
+
+    [Fact]
+    public void Root_ListsMachine_ConnectItem_AndSavedConnections()
+    {
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)]);
+
+        root.EnumerateEntries(@"\").Select(e => e.Name).Should().Equal(Machine, ConnectItem, "prod");
+    }
+
+    [Fact]
+    public void MachineNode_ListsLocalContainersAndVolumesFolders()
+    {
+        var root = Build();
+
+        root.EnumerateEntries($@"\{Machine}").Select(e => e.Name).Should().Equal("containers", "volumes");
+    }
+
+    [Fact]
+    public void UnknownNode_ListsNothing()
+    {
+        Build().EnumerateEntries(@"\nope").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void OpenConnectItem_ShowsDialog_AndSavesReturnedConnection()
+    {
+        var store = new MemoryStore();
+        var dialog = new FakeDialog(new RemoteConnection("new", "h", null));
+        var root = Build(store: store, dialog: dialog);
+
+        ((IFileHub)root).Open($@"\{ConnectItem}");
+
+        dialog.ShowCount.Should().Be(1);
+        store.Saved.Should().ContainSingle(c => c.Name == "new");
+    }
+
+    [Fact]
+    public void OpenConnectItem_WhenDialogCancelled_SavesNothing()
+    {
+        var store = new MemoryStore();
+        var root = Build(store: store, dialog: new FakeDialog(null));
+
+        ((IFileHub)root).Open($@"\{ConnectItem}");
+
+        store.Saved.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RemoteNode_ListsContainersAndVolumesFolders()
+    {
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)]);
+
+        root.EnumerateEntries(@"\prod").Select(e => e.Name).Should().Equal("containers", "volumes");
+    }
+
+    [Fact]
+    public void RemoteVolume_ListsFilesThroughEndpoint()
+    {
+        var endpoint = new FakeEndpoint();
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)], endpoint: endpoint);
+
+        root.EnumerateEntries(@"\prod\volumes\pgdata").Select(e => e.Name).Should().Equal("a.txt");
+        endpoint.ListedDirectories.Should().Contain("/srv/docker/volumes/pgdata/_data");
+    }
+
+    [Fact]
+    public void RemoteVolume_DeleteFile_UsesLinuxMountpoint()
+    {
+        var endpoint = new FakeEndpoint();
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)], endpoint: endpoint);
+
+        ((IFileHub)root).Delete(@"\prod\volumes\pgdata\old.txt");
+
+        endpoint.DeletedFiles.Should().Equal("/srv/docker/volumes/pgdata/_data/old.txt");
+    }
+
+    [Fact]
+    public void RemoteNode_WhenHostUnavailable_ListsNothingInsteadOfThrowing()
+    {
+        var root = Build(
+            connections: [new RemoteConnection("prod", "h", null)],
+            remoteFactory: _ => throw new RemoteUnavailableException("no route to host"));
+
+        root.EnumerateEntries(@"\prod\volumes").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ConnectItem_CannotBeExecuted()
+    {
+        var root = Build();
+
+        root.Execute($@"\{ConnectItem}", "ls").Should().Be(ExecuteResult.Error);
+    }
+
+    private static DockerRoot Build(
+        IReadOnlyList<RemoteConnection>? connections = null,
+        MemoryStore? store = null,
+        FakeDialog? dialog = null,
+        FakeEndpoint? endpoint = null,
+        Func<RemoteConnection, RemoteNodePlugin>? remoteFactory = null)
+    {
+        store ??= new MemoryStore(connections ?? []);
+        endpoint ??= new FakeEndpoint();
+        remoteFactory ??= _ => new RemoteNodePlugin(new FakeExecutor(), new FakeCatalog(), _ => endpoint);
+
+        var local = new DockerPluginType(new FakeExecutor(), new FakeCatalog(), new VolumeFileSystem());
+
+        return new DockerRoot(local, store, dialog ?? new FakeDialog(null), remoteFactory, machineName: Machine);
+    }
+
+    private sealed class MemoryStore(IReadOnlyList<RemoteConnection>? initial = null) : IConnectionStore
+    {
+        private List<RemoteConnection> _items = [.. initial ?? []];
+
+        public List<RemoteConnection> Saved { get; } = [];
+
+        public IReadOnlyList<RemoteConnection> Load() => _items;
+
+        public void Save(IReadOnlyList<RemoteConnection> connections)
+        {
+            _items = [.. connections];
+            Saved.AddRange(connections.Where(c => !Saved.Any(s => s.Name == c.Name)));
+        }
+    }
+
+    private sealed class FakeDialog(RemoteConnection? result) : IConnectionDialog
+    {
+        public int ShowCount { get; private set; }
+
+        public RemoteConnection? Show(IReadOnlyList<RemoteConnection> existing)
+        {
+            ShowCount++;
+            return result;
+        }
+    }
+
+    private sealed class FakeCatalog : IVolumeCatalog
+    {
+        public IEnumerable<VolumeLocation> List() =>
+            [new VolumeLocation("pgdata", string.Empty, LinuxMountpoint: "/srv/docker/volumes/pgdata/_data")];
+    }
+
+    private sealed class FakeEndpoint : IFileEndpoint
+    {
+        public List<string> ListedDirectories { get; } = [];
+
+        public List<string> DeletedFiles { get; } = [];
+
+        public IEnumerable<ModelEntry> List(string absoluteDirectory)
+        {
+            ListedDirectories.Add(absoluteDirectory);
+            return [new ModelFile("a.txt", 1)];
+        }
+
+        public System.IO.Stream OpenRead(string absolutePath) => throw new NotSupportedException();
+
+        public CopyResult WriteAll(string absolutePath, System.IO.Stream content, bool overwrite) => CopyResult.Success;
+
+        public void CreateDirectory(string absolutePath) { }
+
+        public void DeleteFile(string absolutePath) => DeletedFiles.Add(absolutePath);
+
+        public void DeleteDirectory(string absolutePath) { }
+
+        public CopyResult Rename(string source, string destination, bool overwrite) => CopyResult.Success;
+    }
+
+    private sealed class FakeExecutor : IDockerExecutor
+    {
+        public IEnumerable<Container> EnumerateContainers() => [new Container("nginx")];
+
+        public IEnumerable<ModelEntry> EnumerateContainer(DockerPathType path) => [];
+
+        public void CreateFile(DockerPathType path) { }
+
+        public void DeleteFile(DockerPathType path) { }
+
+        public void DeleteDirectory(DockerPathType path) { }
+
+        public void CreateDirectory(DockerPathType path) { }
+
+        public ExecuteResult Execute(DockerPathType path, string command) => ExecuteResult.Success;
+
+        public CopyResult Copy(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction) => CopyResult.Success;
+
+        public CopyResult Move(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction) => CopyResult.Success;
+
+        public CopyResult Rename(DockerPathType source, DockerPathType destination, bool overwrite) => CopyResult.Success;
+    }
+}

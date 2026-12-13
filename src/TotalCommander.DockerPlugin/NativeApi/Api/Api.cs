@@ -7,7 +7,7 @@ namespace TotalCommander.DockerPlugin.NativeApi.Api;
 
 public static class Api
 {
-    private static readonly Bridge s_bridge = new(new Plugin.DockerPlugin());
+    private static readonly Bridge s_bridge = new(new Plugin.DockerRoot());
 
     [UnmanagedCallersOnly(EntryPoint = "FsInit")]
     public static int Init(int pluginNumber, IntPtr progressProc, IntPtr logProc, IntPtr requestProc) => s_bridge.Init();
