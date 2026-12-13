@@ -140,6 +140,9 @@ public sealed class Bridge(IFileSystemPlugin plugin)
 
         int Open()
         {
+            if (plugin is ISymlinkHub symlink && symlink.IsSymlink(path))
+                return -2; // FS_EXEC_SYMLINK
+
             (plugin as IFileHub)?.Open(path);
             return 0;
         }

@@ -92,32 +92,45 @@ public class DockerRootRoutingTests
     }
 
     [Fact]
-    public void RemoteVolume_DeleteFile_IsRefused_AndSendsNothing()
+    public void Root_ListsSavedConnectionsAsFiles_AndMarksThemAsSymlinks()
+    {
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)]);
+
+        var prod = root.EnumerateEntries(@"\").Single(e => e.Name == "prod");
+        prod.Should().BeOfType<ModelFile>();
+        root.IsSymlink(@"\prod").Should().BeTrue();
+        root.IsSymlink($@"\{Machine}").Should().BeFalse();
+        root.IsSymlink($@"\{ConnectItem}").Should().BeFalse();
+    }
+
+    [Fact]
+    public void DeleteConnectionFile_RemovesFromStore_AndSendsNothingToServer()
+    {
+        var store = new MemoryStore([new RemoteConnection("prod", "h", null), new RemoteConnection("stage", "h2", null)]);
+        var executor = new FakeExecutor();
+        var endpoint = new FakeEndpoint();
+        var root = Build(
+            store: store,
+            endpoint: endpoint,
+            remoteFactory: _ => new RemoteNodePlugin(executor, new FakeCatalog(), _ => endpoint, _ => endpoint));
+
+        ((IFileHub)root).Delete(@"\prod");
+
+        store.Load().Select(c => c.Name).Should().Equal("stage");
+        executor.DeletedDirectories.Should().BeEmpty();
+        endpoint.DeletedFiles.Should().BeEmpty();
+        endpoint.DeletedDirectories.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RemoteVolume_DeleteFile_UsesLinuxMountpoint()
     {
         var endpoint = new FakeEndpoint();
         var root = Build(connections: [new RemoteConnection("prod", "h", null)], endpoint: endpoint);
 
         ((IFileHub)root).Delete(@"\prod\volumes\pgdata\old.txt");
 
-        endpoint.DeletedFiles.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void RemoteConnectionFolder_Delete_IsRefused_AndReachesNoContainerOrVolume()
-    {
-        var executor = new FakeExecutor();
-        var endpoint = new FakeEndpoint();
-        var root = Build(
-            connections: [new RemoteConnection("prod", "h", null)],
-            endpoint: endpoint,
-            remoteFactory: _ => new RemoteNodePlugin(executor, new FakeCatalog(), _ => endpoint, _ => endpoint));
-
-        ((IDirectoryHub)root).Delete(@"\prod");
-        ((IDirectoryHub)root).Delete(@"\prod\containers\nginx");
-        ((IDirectoryHub)root).Delete(@"\prod\volumes\pgdata");
-
-        executor.DeletedDirectories.Should().BeEmpty();
-        endpoint.DeletedDirectories.Should().BeEmpty();
+        endpoint.DeletedFiles.Should().Equal("/srv/docker/volumes/pgdata/_data/old.txt");
     }
 
     [Fact]

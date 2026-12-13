@@ -21,7 +21,7 @@ namespace TotalCommander.DockerPlugin.Plugin;
 //   \<connection>\...              -> remote node (RemoteNodePlugin layout)
 //   \Connect to remote docker...   -> opens the connection dialog and saves the result
 // Any failure of a node is logged and reported as "nothing", so Total Commander never sees an exception.
-public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IExecutionHub, IMoveHub, IIconHub
+public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IExecutionHub, IMoveHub, IIconHub, ISymlinkHub
 {
     public const string ConnectItemName = "Connect to remote docker...";
 
@@ -102,11 +102,28 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
         }, IntPtr.Zero);
     }
 
+    public bool IsSymlink(string path) =>
+        Guard(() =>
+        {
+            var (node, rest) = SplitNode(path);
+            return node is not null && rest == Root && Classify(node) == NodeKind.Remote;
+        }, false);
+
     void IFileHub.Create(string path) =>
         RouteVoid(path, (local, rest) => ((IFileHub)local).Create(rest), (node, rest) => node.CreateFile(rest));
 
-    void IFileHub.Delete(string path) =>
-        RouteVoid(path, (local, rest) => ((IFileHub)local).Delete(rest), (node, rest) => node.DeleteFile(rest));
+    void IFileHub.Delete(string path)
+    {
+        var (node, rest) = SplitNode(path);
+        if (node is not null && rest == Root)
+        {
+            if (Classify(node) == NodeKind.Remote)
+                DeleteConnection(node);
+            return;
+        }
+
+        RouteVoid(path, (local, r) => ((IFileHub)local).Delete(r), (n, r) => n.DeleteFile(r));
+    }
 
     void IFileHub.Open(string path)
     {
@@ -172,10 +189,25 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
             new ModelFile(ConnectItemName, 0),
         };
 
-        entries.AddRange(LoadConnections().Select(c => (Entry)new ModelDirectory(c.Name)));
+        entries.AddRange(LoadConnections().Select(c => (Entry)new ModelFile(c.Name, 0)));
 
         return entries;
     }
+
+    private void DeleteConnection(string name) =>
+        Guard(() =>
+        {
+            var remaining = LoadConnections()
+                .Where(c => !string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            _store.Save(remaining);
+
+            lock (_nodeLock)
+            {
+                _nodes.Remove(name);
+            }
+        });
 
     private void OpenConnectionDialog() =>
         Guard(() =>

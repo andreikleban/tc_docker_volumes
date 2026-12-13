@@ -95,15 +95,28 @@ public sealed class RemoteNodePlugin(
         dockerExecutor.CreateFile(ContainerPath(path));
     }
 
-    // Deletes are refused on remote nodes and nothing is sent to the server. Total Commander deletes a folder by
-    // deleting its contents first, so a delete on a connection would otherwise reach the server's volumes and containers.
-    // Connections are removed from the connection store, never through the remote node.
     public void DeleteFile(string path)
     {
+        if (IsVolumePath(path))
+        {
+            if (ResolveVolume(path, allowVolumeRoot: false) is { } target)
+                target.Endpoint.DeleteFile(target.Absolute);
+            return;
+        }
+
+        dockerExecutor.DeleteFile(ContainerPath(path));
     }
 
     public void DeleteDirectory(string path)
     {
+        if (IsVolumePath(path))
+        {
+            if (ResolveVolume(path, allowVolumeRoot: false) is { } target)
+                target.Endpoint.DeleteDirectory(target.Absolute);
+            return;
+        }
+
+        dockerExecutor.DeleteDirectory(ContainerPath(path));
     }
     public void CreateDirectory(string path)
     {
