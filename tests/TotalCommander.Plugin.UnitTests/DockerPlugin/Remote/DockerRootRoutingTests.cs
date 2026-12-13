@@ -50,23 +50,27 @@ public class DockerRootRoutingTests
     {
         var store = new MemoryStore();
         var dialog = new FakeDialog(new RemoteConnection("new", "h", null));
-        var root = Build(store: store, dialog: dialog);
+        var host = new FakeHost();
+        var root = Build(store: store, dialog: dialog, host: host);
 
         ((IFileHub)root).Open($@"\{ConnectItem}");
 
         dialog.ShowCount.Should().Be(1);
         store.Saved.Should().ContainSingle(c => c.Name == "new");
+        host.RefreshCount.Should().Be(1);
     }
 
     [Fact]
     public void OpenConnectItem_WhenDialogCancelled_SavesNothing()
     {
         var store = new MemoryStore();
-        var root = Build(store: store, dialog: new FakeDialog(null));
+        var host = new FakeHost();
+        var root = Build(store: store, dialog: new FakeDialog(null), host: host);
 
         ((IFileHub)root).Open($@"\{ConnectItem}");
 
         store.Saved.Should().BeEmpty();
+        host.RefreshCount.Should().Be(0);
     }
 
     [Fact]
@@ -140,7 +144,8 @@ public class DockerRootRoutingTests
         MemoryStore? store = null,
         FakeDialog? dialog = null,
         FakeEndpoint? endpoint = null,
-        Func<RemoteConnection, RemoteNodePlugin>? remoteFactory = null)
+        Func<RemoteConnection, RemoteNodePlugin>? remoteFactory = null,
+        FakeHost? host = null)
     {
         store ??= new MemoryStore(connections ?? []);
         endpoint ??= new FakeEndpoint();
@@ -148,7 +153,16 @@ public class DockerRootRoutingTests
 
         var local = new DockerPluginType(new FakeExecutor(), new FakeCatalog(), new VolumeFileSystem());
 
-        return new DockerRoot(local, store, dialog ?? new FakeDialog(null), remoteFactory, machineName: Machine);
+        return new DockerRoot(local, store, dialog ?? new FakeDialog(null), remoteFactory, machineName: Machine, host: host);
+    }
+
+    private sealed class FakeHost : IPluginHost
+    {
+        public int RefreshCount { get; private set; }
+
+        public void ReportProgress(string source, string target, int percent) { }
+
+        public void RefreshPanel() => RefreshCount++;
     }
 
     private sealed class MemoryStore(IReadOnlyList<RemoteConnection>? initial = null) : IConnectionStore

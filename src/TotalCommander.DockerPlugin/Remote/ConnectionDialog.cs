@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace TotalCommander.DockerPlugin.Remote;
 
@@ -24,6 +25,7 @@ public static class ConnectionDialog
     private const uint WmInitDialog = 0x0110;
     private const uint WmCommand = 0x0111;
     private const uint WmClose = 0x0010;
+    private const uint WmTestDone = 0x0401;
     private const uint MbIconError = 0x10;
 
     private const uint WsPopup = 0x80000000;
@@ -93,7 +95,12 @@ public static class ConnectionDialog
             case WmCommand:
                 return OnCommand(hwnd, (int)(wParam.ToInt64() & 0xFFFF)) ? new IntPtr(1) : IntPtr.Zero;
 
+            case WmTestDone:
+                OnTestDone(hwnd);
+                return new IntPtr(1);
+
             case WmClose:
+                s_state!.Closed = true;
                 EndDialog(hwnd, IntPtr.Zero);
                 return new IntPtr(1);
 
@@ -114,7 +121,13 @@ public static class ConnectionDialog
                     // Name is not needed to test the connection.
                     var probe = form with { Name = string.IsNullOrWhiteSpace(form.Name) ? "test" : form.Name };
                     var errors = ConnectionFormValidator.Validate(probe, []);
-                    SetText(hwnd, IdStatus, errors.Count > 0 ? errors[0] : state.Test(ConnectionFormValidator.ToConnection(probe)));
+                    if (errors.Count > 0)
+                    {
+                        SetText(hwnd, IdStatus, errors[0]);
+                        return true;
+                    }
+
+                    StartTest(hwnd, state, ConnectionFormValidator.ToConnection(probe));
                     return true;
                 }
 
@@ -127,12 +140,14 @@ public static class ConnectionDialog
                         return true;
                     }
 
+                    state.Closed = true;
                     state.Result = ConnectionFormValidator.ToConnection(form);
                     EndDialog(hwnd, new IntPtr(IdOk));
                     return true;
                 }
 
             case IdCancel:
+                state.Closed = true;
                 EndDialog(hwnd, new IntPtr(IdCancel));
                 return true;
 
@@ -269,6 +284,45 @@ public static class ConnectionDialog
             stream.WriteByte(0);
     }
 
+    private static void StartTest(IntPtr hwnd, State state, RemoteConnection connection)
+    {
+        SetText(hwnd, IdStatus, $"Connecting to {connection.Host}...");
+        SetButtonsEnabled(hwnd, enabled: false);
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            string status;
+            try
+            {
+                status = state.Test(connection);
+            }
+            catch (Exception ex)
+            {
+                status = ex.Message;
+            }
+
+            state.PendingStatus = status;
+            if (!state.Closed)
+                PostMessageW(hwnd, WmTestDone, IntPtr.Zero, IntPtr.Zero);
+        });
+    }
+
+    private static void OnTestDone(IntPtr hwnd)
+    {
+        var state = s_state;
+        if (state is null || state.Closed)
+            return;
+
+        SetText(hwnd, IdStatus, state.PendingStatus ?? string.Empty);
+        SetButtonsEnabled(hwnd, enabled: true);
+    }
+
+    private static void SetButtonsEnabled(IntPtr hwnd, bool enabled)
+    {
+        EnableWindow(GetDlgItem(hwnd, IdTest), enabled);
+        EnableWindow(GetDlgItem(hwnd, IdOk), enabled);
+    }
+
     private sealed class State(IReadOnlyList<RemoteConnection> existing, RemoteConnection? initial, Func<RemoteConnection, string> test)
     {
         public IReadOnlyList<RemoteConnection> Existing { get; } = existing.Where(c => initial is null || c.Name != initial.Name).ToList();
@@ -278,6 +332,10 @@ public static class ConnectionDialog
         public Func<RemoteConnection, string> Test { get; } = test;
 
         public RemoteConnection? Result { get; set; }
+
+        public volatile bool Closed;
+
+        public volatile string? PendingStatus;
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -285,6 +343,15 @@ public static class ConnectionDialog
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool EndDialog(IntPtr hDlg, IntPtr nResult);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EnableWindow(IntPtr hWnd, bool bEnable);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint GetDlgItemTextW(IntPtr hDlg, int nIDDlgItem, IntPtr lpString, int cchMax);

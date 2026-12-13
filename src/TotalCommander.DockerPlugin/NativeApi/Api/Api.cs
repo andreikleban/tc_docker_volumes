@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using TotalCommander.DockerPlugin.Remote;
 using TotalCommander.Plugin.FileSystem.Native.Bridge;
 using TotalCommander.Plugin.FileSystem.Native.Bridge.Models;
 
@@ -7,13 +8,19 @@ namespace TotalCommander.DockerPlugin.NativeApi.Api;
 
 public static class Api
 {
-    private static readonly Bridge s_bridge = new(new Plugin.DockerRoot());
+    private static readonly TcPluginHost s_host = new();
+
+    private static readonly Bridge s_bridge = new(new Plugin.DockerRoot(s_host));
 
     [UnmanagedCallersOnly(EntryPoint = "FsInit")]
     public static int Init(int pluginNumber, IntPtr progressProc, IntPtr logProc, IntPtr requestProc) => s_bridge.Init();
 
     [UnmanagedCallersOnly(EntryPoint = "FsInitW")]
-    public static int InitW(int pluginNumber, IntPtr progressProcW, IntPtr logProcW, IntPtr requestProcW) => s_bridge.Init();
+    public static int InitW(int pluginNumber, IntPtr progressProcW, IntPtr logProcW, IntPtr requestProcW)
+    {
+        s_host.SetInit(pluginNumber, progressProcW);
+        return s_bridge.Init();
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "FsFindFirst")]
     public static IntPtr FindFirst(IntPtr path, IntPtr findFile) => FindFirstInternal(Marshal.PtrToStringAuto(path), findFile, false);
@@ -57,11 +64,17 @@ public static class Api
 
     [UnmanagedCallersOnly(EntryPoint = "FsExecuteFile")]
     public static int ExecuteFile(IntPtr mainWin, IntPtr path, IntPtr command)
-        => s_bridge.Execute(Marshal.PtrToStringAuto(path), Marshal.PtrToStringAuto(command));
+    {
+        s_host.SetMainWindow(mainWin);
+        return s_bridge.Execute(Marshal.PtrToStringAuto(path), Marshal.PtrToStringAuto(command));
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "FsExecuteFileW")]
     public static int ExecuteFileW(IntPtr mainWin, IntPtr path, IntPtr command)
-        => s_bridge.Execute(Marshal.PtrToStringAuto(path), Marshal.PtrToStringAuto(command));
+    {
+        s_host.SetMainWindow(mainWin);
+        return s_bridge.Execute(Marshal.PtrToStringAuto(path), Marshal.PtrToStringAuto(command));
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "FsGetFile")]
     public static int GetFile(IntPtr remoteName, IntPtr localName, int copyFlags, IntPtr ri)

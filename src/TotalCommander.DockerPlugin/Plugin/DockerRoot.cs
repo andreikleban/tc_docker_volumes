@@ -38,12 +38,24 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
     private readonly IConnectionDialog _dialog;
     private readonly Func<RemoteConnection, RemoteNodePlugin> _remoteFactory;
     private readonly string _machineName;
+    private readonly IPluginHost _host;
     private readonly Dictionary<string, RemoteNodePlugin> _nodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _nodeLock = new();
     private readonly ILogger _logger = new TraceLogger("docker-root.log");
 
     public DockerRoot()
-        : this(new DockerPlugin(), new ConnectionStore(ConnectionStore.DefaultPath), new WinConnectionDialog(), RemoteNodeFactory.Create, Environment.MachineName)
+        : this(NullPluginHost.Instance)
+    {
+    }
+
+    public DockerRoot(IPluginHost host)
+        : this(
+            new DockerPlugin(),
+            new ConnectionStore(ConnectionStore.DefaultPath),
+            new WinConnectionDialog(),
+            c => RemoteNodeFactory.Create(c, host),
+            Environment.MachineName,
+            host)
     {
     }
 
@@ -52,13 +64,15 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
         IConnectionStore store,
         IConnectionDialog dialog,
         Func<RemoteConnection, RemoteNodePlugin> remoteFactory,
-        string machineName)
+        string machineName,
+        IPluginHost? host = null)
     {
         _local = local;
         _store = store;
         _dialog = dialog;
         _remoteFactory = remoteFactory;
         _machineName = machineName;
+        _host = host ?? NullPluginHost.Instance;
     }
 
     public string Name => "docker";
@@ -177,6 +191,8 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
             {
                 _nodes.Remove(connection.Name);
             }
+
+            _host.RefreshPanel();
         });
 
     private IReadOnlyList<RemoteConnection> LoadConnections() =>
