@@ -27,6 +27,9 @@ public static class IconLoader
     public static IntPtr GetVolumesFolderIcon(bool small)
         => GetIcon("TotalCommander.DockerPlugin.Resources.folder_volumes.ico", small ? 16 : 32);
 
+    public static IntPtr GetJournalIcon(bool small)
+        => GetIcon("TotalCommander.DockerPlugin.Resources.journal.ico", small ? 16 : 32);
+
     private static IntPtr GetIcon(string resourceName, int size)
     {
         if (!OperatingSystem.IsWindows())

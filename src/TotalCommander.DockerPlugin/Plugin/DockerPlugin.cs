@@ -90,6 +90,9 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
         if (IsArea(area, ContainersArea))
         {
+            if (depth == 2 && ContainerLayout.IsJournal(rest, out _))
+                return IconLoader.GetJournalIcon(small);
+
             return depth switch
             {
                 0 => IconLoader.GetContainersFolderIcon(small),

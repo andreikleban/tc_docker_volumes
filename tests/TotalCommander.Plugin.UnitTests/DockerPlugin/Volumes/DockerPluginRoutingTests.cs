@@ -313,6 +313,21 @@ public class DockerPluginRoutingTests : IDisposable
         }
     }
 
+    [Fact]
+    public void ExtractIcon_ShouldReturnJournalIcon_ForJournalFile()
+    {
+        // Act
+        var journalIcon = _plugin.ExtractIcon(@"\containers\nginx\Журнал", small: true);
+        var containerIcon = _plugin.ExtractIcon(@"\containers\nginx", small: true);
+
+        // Assert
+        if (OperatingSystem.IsWindows())
+        {
+            journalIcon.Should().NotBe(IntPtr.Zero);
+            journalIcon.Should().NotBe(containerIcon);
+        }
+    }
+
     private sealed class FakeJournal : IJournalConsole
     {
         public List<string> Opened { get; } = [];
