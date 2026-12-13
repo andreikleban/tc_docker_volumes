@@ -264,9 +264,12 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
                 toFile.Endpoint,
                 toFile.Absolute,
                 overwrite,
-                removeSource: move && !fromFile.IsVolume);
+                removeSource: move && !fromFile.IsVolume && !IsRemoteSide(from));
         }, CopyResult.Error);
 
+    // Remote files are never removed by a move: the source stays, like a volume source.
+    private bool IsRemoteSide(Side side) =>
+        side.IsPlugin && Classify(side.Node!) == NodeKind.Remote;
     private FileSide? ResolveSide(Side side, bool forWrite)
     {
         if (!side.IsPlugin)

@@ -92,14 +92,52 @@ public class DockerRootRoutingTests
     }
 
     [Fact]
-    public void RemoteVolume_DeleteFile_UsesLinuxMountpoint()
+    public void RemoteVolume_DeleteFile_IsRefused_AndSendsNothing()
     {
         var endpoint = new FakeEndpoint();
         var root = Build(connections: [new RemoteConnection("prod", "h", null)], endpoint: endpoint);
 
         ((IFileHub)root).Delete(@"\prod\volumes\pgdata\old.txt");
 
-        endpoint.DeletedFiles.Should().Equal("/srv/docker/volumes/pgdata/_data/old.txt");
+        endpoint.DeletedFiles.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RemoteConnectionFolder_Delete_IsRefused_AndReachesNoContainerOrVolume()
+    {
+        var executor = new FakeExecutor();
+        var endpoint = new FakeEndpoint();
+        var root = Build(
+            connections: [new RemoteConnection("prod", "h", null)],
+            endpoint: endpoint,
+            remoteFactory: _ => new RemoteNodePlugin(executor, new FakeCatalog(), _ => endpoint, _ => endpoint));
+
+        ((IDirectoryHub)root).Delete(@"\prod");
+        ((IDirectoryHub)root).Delete(@"\prod\containers\nginx");
+        ((IDirectoryHub)root).Delete(@"\prod\volumes\pgdata");
+
+        executor.DeletedDirectories.Should().BeEmpty();
+        endpoint.DeletedDirectories.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RemoteVolume_MoveOut_CopiesAndKeepsRemoteSource()
+    {
+        var endpoint = new FakeEndpoint();
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)], endpoint: endpoint);
+        var target = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tc-remote-move-" + Guid.NewGuid().ToString("N") + ".txt");
+
+        try
+        {
+            var result = root.Move(@"\prod\volumes\pgdata\a.txt", target, overwrite: true, Direction.Out);
+
+            result.Should().Be(CopyResult.Success);
+            endpoint.DeletedFiles.Should().BeEmpty();
+        }
+        finally
+        {
+            System.IO.File.Delete(target);
+        }
     }
 
     [Fact]
@@ -203,6 +241,8 @@ public class DockerRootRoutingTests
 
         public List<string> DeletedFiles { get; } = [];
 
+        public List<string> DeletedDirectories { get; } = [];
+
         public IEnumerable<ModelEntry> List(string absoluteDirectory)
         {
             ListedDirectories.Add(absoluteDirectory);
@@ -221,7 +261,7 @@ public class DockerRootRoutingTests
 
         public void DeleteFile(string absolutePath) => DeletedFiles.Add(absolutePath);
 
-        public void DeleteDirectory(string absolutePath) { }
+        public void DeleteDirectory(string absolutePath) => DeletedDirectories.Add(absolutePath);
 
         public CopyResult Rename(string source, string destination, bool overwrite) => CopyResult.Success;
     }
@@ -236,7 +276,9 @@ public class DockerRootRoutingTests
 
         public void DeleteFile(DockerPathType path) { }
 
-        public void DeleteDirectory(DockerPathType path) { }
+        public List<string> DeletedDirectories { get; } = [];
+
+        public void DeleteDirectory(DockerPathType path) => DeletedDirectories.Add(path.LocalPath ?? string.Empty);
 
         public void CreateDirectory(DockerPathType path) { }
 
