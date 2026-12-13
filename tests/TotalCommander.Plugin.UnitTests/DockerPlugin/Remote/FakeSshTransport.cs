@@ -35,16 +35,16 @@ internal sealed class FakeSshTransport : ISshTransport
     public static FakeSshTransport ExitsImmediately()
     {
         var transport = new FakeSshTransport();
-        transport._stdout.Close();
-        transport._stderr.Close();
+        transport._stdout.EndOfData();
+        transport._stderr.EndOfData();
         transport.HasExited = true;
         return transport;
     }
 
     public void Dispose()
     {
-        _stdout.Close();
-        _stderr.Close();
+        _stdout.EndOfData();
+        _stderr.EndOfData();
     }
 
     private void OnLine(string line)
@@ -96,7 +96,7 @@ internal sealed class FakeSshTransport : ISshTransport
                 _bytes.Add(b);
         }
 
-        public void Close() => _bytes.CompleteAdding();
+        public void EndOfData() => _bytes.CompleteAdding();
 
         public override bool CanRead => true;
         public override bool CanSeek => false;

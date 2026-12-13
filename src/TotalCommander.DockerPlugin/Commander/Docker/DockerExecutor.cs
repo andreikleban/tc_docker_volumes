@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using TotalCommander.DockerPlugin.Infrastructure.Extensions;
@@ -9,7 +9,7 @@ using TotalCommander.Plugin.FileSystem.Interface.Extensions.Models;
 using TotalCommander.Plugin.FileSystem.Models;
 using TotalCommander.Plugin.FileSystem.Native.Bridge.Models;
 using TotalCommander.Plugin.Shared.Infrastructure.Logger;
-using Console = TotalCommander.Plugin.Infrastructure.Console.Console;
+using TotalCommander.DockerPlugin.Docker;
 using Directory = System.IO.Directory;
 using File = System.IO.File;
 using OperatingSystem = TotalCommander.Plugin.Infrastructure.Path.OperatingSystem;
@@ -20,7 +20,17 @@ public sealed class DockerExecutor : IDockerExecutor
 {
     private const StringSplitOptions Options = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
 
-    private readonly Console _console = new("docker");
+    private readonly IDockerCli _cli;
+
+    public DockerExecutor()
+        : this(new LocalDockerCli())
+    {
+    }
+
+    public DockerExecutor(IDockerCli cli)
+    {
+        _cli = cli;
+    }
 
     private readonly ILogger _logger = new TraceLogger("plugin.log");
 
@@ -35,7 +45,7 @@ public sealed class DockerExecutor : IDockerExecutor
             "{{.Names}}"
         ];
 
-        var output = _console.Execute(commands);
+        var output = _cli.Run(commands);
         if (output is null)
             return [];
 
@@ -60,7 +70,7 @@ public sealed class DockerExecutor : IDockerExecutor
             $"find \"{path.LocalPath}\" -maxdepth 1 -mindepth 1 -exec stat -c \"%n\u001f%A\u001f%s\" -- {{}} +"
         ];
 
-        var output = _console.Execute(commands);
+        var output = _cli.Run(commands);
         if (output is null)
             return [];
 
@@ -86,7 +96,7 @@ public sealed class DockerExecutor : IDockerExecutor
             path.LocalPath,
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
     }
 
     public void DeleteFile(Path path)
@@ -104,7 +114,7 @@ public sealed class DockerExecutor : IDockerExecutor
             path.LocalPath,
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
     }
 
     public void DeleteDirectory(Path path)
@@ -123,7 +133,7 @@ public sealed class DockerExecutor : IDockerExecutor
             path.LocalPath
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
     }
 
     public void CreateDirectory(Path path)
@@ -141,7 +151,7 @@ public sealed class DockerExecutor : IDockerExecutor
             path.LocalPath
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
     }
 
     public ExecuteResult Execute(Path path, string command)
@@ -160,7 +170,7 @@ public sealed class DockerExecutor : IDockerExecutor
             $"cd \"{path.LocalPath}\" && {command}",
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
 
         return ExecuteResult.Success;
     }
@@ -206,7 +216,7 @@ public sealed class DockerExecutor : IDockerExecutor
             destinationPath
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
 
         return CopyResult.Success;
     }
@@ -251,7 +261,7 @@ public sealed class DockerExecutor : IDockerExecutor
             destination.LocalPath,
         ];
 
-        _console.Execute(commands);
+        _cli.Run(commands);
 
         return CopyResult.Success;
     }
@@ -274,7 +284,7 @@ public sealed class DockerExecutor : IDockerExecutor
             path.LocalPath
         ];
 
-        var execute = _console.Execute(commands);
+        var execute = _cli.Run(commands);
 
         _logger.LogInfo($"IsExists: Checking existence of '{path}', result: '{execute}'");
 

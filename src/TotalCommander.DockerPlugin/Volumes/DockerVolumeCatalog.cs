@@ -2,13 +2,23 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using TotalCommander.Plugin.Shared.Infrastructure.Logger;
-using Console = TotalCommander.Plugin.Infrastructure.Console.Console;
+using TotalCommander.DockerPlugin.Docker;
 
 namespace TotalCommander.DockerPlugin.Volumes;
 
 public sealed class DockerVolumeCatalog : IVolumeCatalog
 {
-    private readonly Console _console = new("docker");
+    private readonly IDockerCli _cli;
+
+    public DockerVolumeCatalog()
+        : this(new LocalDockerCli())
+    {
+    }
+
+    public DockerVolumeCatalog(IDockerCli cli)
+    {
+        _cli = cli;
+    }
 
     private readonly ILogger _logger = new TraceLogger("volumes.log");
 
@@ -24,7 +34,7 @@ public sealed class DockerVolumeCatalog : IVolumeCatalog
             "{{.Name}}|{{.Mountpoint}}"
         ];
 
-        var output = _console.Execute(commands);
+        var output = _cli.Run(commands);
         var activeVolumes = GetActiveVolumeContainers();
 
         return DockerVolumeCatalogParser.Parse(output, _logger, activeVolumes).ToList();
@@ -32,7 +42,7 @@ public sealed class DockerVolumeCatalog : IVolumeCatalog
 
     private Dictionary<string, string> GetActiveVolumeContainers()
     {
-        var output = _console.Execute(["ps", "--format", "{{.Names}}|{{.Mounts}}"]);
+        var output = _cli.Run(["ps", "--format", "{{.Names}}|{{.Mounts}}"]);
         if (string.IsNullOrWhiteSpace(output))
             return [];
 
