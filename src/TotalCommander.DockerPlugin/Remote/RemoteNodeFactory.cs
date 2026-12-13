@@ -24,6 +24,7 @@ public static class RemoteNodeFactory
             new DockerVolumeCatalog(cli, root),
             location => new RemoteVolumeEndpoint(
                 session,
-                location.LinuxMountpoint ?? throw new RemoteVolumeException($"volume '{location.Name}' has no mountpoint")));
+                location.LinuxMountpoint ?? throw new RemoteVolumeException($"volume '{location.Name}' has no mountpoint")),
+            name => new ContainerFileEndpoint(session, name));
     }
 }

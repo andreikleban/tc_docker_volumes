@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using TotalCommander.DockerPlugin.Remote;
 using TotalCommander.DockerPlugin.Resources;
+using TotalCommander.DockerPlugin.Volumes;
 using TotalCommander.Plugin.FileSystem.Interface;
 using TotalCommander.Plugin.FileSystem.Interface.Extensions;
 using TotalCommander.Plugin.FileSystem.Interface.Extensions.Models;
@@ -28,6 +29,9 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
     private const string Root = "\\";
 
     private enum NodeKind { None, Machine, Connect, Remote }
+
+    // A path given by Total Commander: a plugin path (\node\...) or a Windows path.
+    private readonly record struct Side(bool IsPlugin, string? Node, string Value);
 
     private readonly DockerPlugin _local;
     private readonly IConnectionStore _store;
@@ -111,28 +115,26 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
         Route(path, ExecuteResult.Error, (local, rest) => local.Execute(rest, command), (node, rest) => node.Execute(rest, command));
 
     public CopyResult Copy(string source, string destination, bool overwrite, Direction direction) =>
-        Transfer(
-            source,
-            destination,
-            direction,
-            (local, s, d) => local.Copy(s, d, overwrite, direction),
-            (_, _, _) => CopyResult.Error); // Remote copy: implemented with the transfer step of the remote node.
+        Transfer(source, destination, overwrite, move: false);
 
     public CopyResult Move(string source, string destination, bool overwrite, Direction direction) =>
-        Transfer(
-            source,
-            destination,
-            direction,
-            (local, s, d) => local.Move(s, d, overwrite, direction),
-            (_, _, _) => CopyResult.Error);
+        Transfer(source, destination, overwrite, move: true);
 
     public CopyResult Rename(string source, string destination, bool overwrite) =>
-        Transfer(
-            source,
-            destination,
-            Direction.Inter,
-            (local, s, d) => local.Rename(s, d, overwrite),
-            (node, s, d) => node.Rename(s, d, overwrite));
+        Guard(() =>
+        {
+            var from = ToSide(source);
+            var to = ToSide(destination);
+            if (!from.IsPlugin || !to.IsPlugin || !SameNode(from.Node!, to.Node!))
+                return CopyResult.Error;
+
+            return Classify(from.Node!) switch
+            {
+                NodeKind.Machine => _local.Rename(from.Value, to.Value, overwrite),
+                NodeKind.Remote => NodeFor(ConnectionOf(from.Node!)).Rename(from.Value, to.Value, overwrite),
+                _ => CopyResult.Error,
+            };
+        }, CopyResult.Error);
 
     private IEnumerable<Entry> EnumerateCore(string path)
     {
@@ -204,51 +206,71 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
     private T Route<T>(string path, T fallback, Func<DockerPlugin, string, T> onLocal, Func<RemoteNodePlugin, string, T> onRemote)
     {
         var (node, rest) = SplitNode(path);
+        if (node is null)
+            return fallback;
 
-        return Guard(() => node is null
-            ? fallback
-            : Classify(node) switch
-            {
-                NodeKind.Machine => onLocal(_local, rest),
-                NodeKind.Remote => onRemote(NodeFor(ConnectionOf(node)), rest),
-                _ => fallback,
-            }, fallback);
+        return Guard(() => Classify(node) switch
+        {
+            NodeKind.Machine => onLocal(_local, rest),
+            NodeKind.Remote => onRemote(NodeFor(ConnectionOf(node)), rest),
+            _ => fallback,
+        }, fallback);
     }
 
-    // Copy, Move and Rename: a plugin side (\...) must belong to one node; the Windows side is passed as is.
-    private CopyResult Transfer(
-        string source,
-        string destination,
-        Direction direction,
-        Func<DockerPlugin, string, string, CopyResult> onLocal,
-        Func<RemoteNodePlugin, string, string, CopyResult> onRemote)
-    {
-        var sourceIsPlugin = IsPluginPath(source);
-        var destinationIsPlugin = IsPluginPath(destination);
-
-        return Guard(() =>
+    // Copy and Move. When every plugin side is on this machine, the local node does the work as before.
+    // Otherwise both sides become file endpoints and VolumeCopier copies them: remote volumes, remote
+    // containers and transfers between nodes all go this way.
+    private CopyResult Transfer(string source, string destination, bool overwrite, bool move) =>
+        Guard(() =>
         {
-            var sourceNode = sourceIsPlugin ? SplitNode(source).Node : null;
-            var destinationNode = destinationIsPlugin ? SplitNode(destination).Node : null;
+            var from = ToSide(source);
+            var to = ToSide(destination);
 
-            var node = sourceNode ?? destinationNode;
-            if (node is null)
+            var pluginSides = new[] { from, to }.Where(s => s.IsPlugin).ToList();
+            if (pluginSides.Count == 0)
                 return CopyResult.Error;
 
-            if (sourceNode is not null && destinationNode is not null
-                && !SameNode(sourceNode, destinationNode))
-                return CopyResult.Error;
-
-            var sourceRest = sourceIsPlugin ? SplitNode(source).Remainder : source;
-            var destinationRest = destinationIsPlugin ? SplitNode(destination).Remainder : destination;
-
-            return Classify(node) switch
+            if (pluginSides.All(s => Classify(s.Node!) == NodeKind.Machine))
             {
-                NodeKind.Machine => onLocal(_local, sourceRest, destinationRest),
-                NodeKind.Remote => onRemote(NodeFor(ConnectionOf(node)), sourceRest, destinationRest),
-                _ => CopyResult.Error,
-            };
+                return move
+                    ? _local.Move(from.Value, to.Value, overwrite, DirectionOf(from, to))
+                    : _local.Copy(from.Value, to.Value, overwrite, DirectionOf(from, to));
+            }
+
+            var fromFile = ResolveSide(from, forWrite: false);
+            var toFile = ResolveSide(to, forWrite: true);
+            if (fromFile is null || toFile is null)
+                return CopyResult.Error;
+
+            return VolumeCopier.Copy(
+                fromFile.Endpoint,
+                fromFile.Absolute,
+                toFile.Endpoint,
+                toFile.Absolute,
+                overwrite,
+                removeSource: move && !fromFile.IsVolume);
         }, CopyResult.Error);
+
+    private FileSide? ResolveSide(Side side, bool forWrite)
+    {
+        if (!side.IsPlugin)
+            return new FileSide(new LocalVolumeEndpoint(new VolumeFileSystem()), side.Value, IsVolume: false);
+
+        return Classify(side.Node!) switch
+        {
+            NodeKind.Machine => _local.ResolveFileSide(side.Value, forWrite),
+            NodeKind.Remote => NodeFor(ConnectionOf(side.Node!)).ResolveFileSide(side.Value, forWrite),
+            _ => null,
+        };
+    }
+
+    // Local DockerPlugin copies need its Direction: a plugin source means Out, a plugin destination means In.
+    private static Direction DirectionOf(Side from, Side to)
+    {
+        if (from.IsPlugin && to.IsPlugin)
+            return Direction.Inter;
+
+        return from.IsPlugin ? Direction.Out : Direction.In;
     }
 
     private static bool SameNode(string left, string right) =>
@@ -273,6 +295,15 @@ public sealed class DockerRoot : IFileSystemPlugin, IFileHub, IDirectoryHub, IEx
 
     private bool IsConnectItem(string path) =>
         string.Equals(SplitNode(path).Node, ConnectItemName, StringComparison.OrdinalIgnoreCase);
+
+    private static Side ToSide(string path)
+    {
+        if (!IsPluginPath(path))
+            return new Side(IsPlugin: false, Node: null, Value: path);
+
+        var (node, remainder) = SplitNode(path);
+        return new Side(IsPlugin: true, Node: node, Value: remainder);
+    }
 
     private static bool IsPluginPath(string path) =>
         path.Length > 0 && path[0] == Separator && !(path.Length > 1 && path[1] == Separator);

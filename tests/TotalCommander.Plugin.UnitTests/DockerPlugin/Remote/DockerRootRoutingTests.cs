@@ -109,6 +109,25 @@ public class DockerRootRoutingTests
     }
 
     [Fact]
+    public void Copy_FromRemoteVolume_ToWindowsFile_StreamsContentThroughEndpoint()
+    {
+        var root = Build(connections: [new RemoteConnection("prod", "h", null)]);
+        var target = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tc-remote-copy-" + Guid.NewGuid().ToString("N") + ".txt");
+
+        try
+        {
+            var result = root.Copy(@"\prod\volumes\pgdata\a.txt", target, overwrite: true, Direction.Out);
+
+            result.Should().Be(CopyResult.Success);
+            System.IO.File.ReadAllText(target).Should().Be("payload");
+        }
+        finally
+        {
+            System.IO.File.Delete(target);
+        }
+    }
+
+    [Fact]
     public void ConnectItem_CannotBeExecuted()
     {
         var root = Build();
@@ -125,7 +144,7 @@ public class DockerRootRoutingTests
     {
         store ??= new MemoryStore(connections ?? []);
         endpoint ??= new FakeEndpoint();
-        remoteFactory ??= _ => new RemoteNodePlugin(new FakeExecutor(), new FakeCatalog(), _ => endpoint);
+        remoteFactory ??= _ => new RemoteNodePlugin(new FakeExecutor(), new FakeCatalog(), _ => endpoint, _ => endpoint);
 
         var local = new DockerPluginType(new FakeExecutor(), new FakeCatalog(), new VolumeFileSystem());
 
@@ -176,9 +195,13 @@ public class DockerRootRoutingTests
             return [new ModelFile("a.txt", 1)];
         }
 
-        public System.IO.Stream OpenRead(string absolutePath) => throw new NotSupportedException();
+        public System.IO.Stream OpenRead(string absolutePath) => new System.IO.MemoryStream("payload"u8.ToArray());
 
         public CopyResult WriteAll(string absolutePath, System.IO.Stream content, bool overwrite) => CopyResult.Success;
+
+        public bool IsDirectory(string absolutePath) => false;
+
+        public string Combine(string directory, string name) => directory.TrimEnd('/') + "/" + name;
 
         public void CreateDirectory(string absolutePath) { }
 

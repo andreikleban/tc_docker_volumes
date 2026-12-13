@@ -79,6 +79,11 @@ public sealed class RemoteVolumeEndpoint(ISshSession session, string absoluteRoo
         }
     }
 
+    public bool IsDirectory(string absolutePath) =>
+        session.Execute("sudo -n " + PosixQuote.Join(["test", "-d", Resolve(absolutePath)])).ExitCode == 0;
+
+    public string Combine(string directory, string name) => directory.TrimEnd('/') + "/" + name;
+
     public void CreateDirectory(string absolutePath) => Sudo("mkdir", "--", Resolve(absolutePath));
 
     public void DeleteFile(string absolutePath) => Sudo("rm", "--", Resolve(absolutePath));

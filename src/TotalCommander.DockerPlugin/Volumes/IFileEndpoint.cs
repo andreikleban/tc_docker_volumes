@@ -15,6 +15,11 @@ public interface IFileEndpoint
 
     CopyResult WriteAll(string absolutePath, Stream content, bool overwrite);
 
+    bool IsDirectory(string absolutePath);
+
+    // Joins a directory path and an entry name with this endpoint's separator ('\' locally, '/' on Linux).
+    string Combine(string directory, string name);
+
     void CreateDirectory(string absolutePath);
 
     void DeleteFile(string absolutePath);
@@ -23,3 +28,7 @@ public interface IFileEndpoint
 
     CopyResult Rename(string source, string destination, bool overwrite);
 }
+
+// One side of a copy: the endpoint that owns the file, its absolute path there, and whether it is a volume
+// (a volume is never removed by a move, see VolumeCopier).
+public sealed record FileSide(IFileEndpoint Endpoint, string Absolute, bool IsVolume);

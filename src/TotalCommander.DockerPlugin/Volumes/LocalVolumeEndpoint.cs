@@ -12,6 +12,10 @@ public sealed class LocalVolumeEndpoint(VolumeFileSystem files) : IFileEndpoint
 
     public Stream OpenRead(string absolutePath) => File.OpenRead(absolutePath);
 
+    public bool IsDirectory(string absolutePath) => Directory.Exists(absolutePath);
+
+    public string Combine(string directory, string name) => Path.Combine(directory, name);
+
     public CopyResult WriteAll(string absolutePath, Stream content, bool overwrite)
     {
         if (!overwrite && (File.Exists(absolutePath) || Directory.Exists(absolutePath)))

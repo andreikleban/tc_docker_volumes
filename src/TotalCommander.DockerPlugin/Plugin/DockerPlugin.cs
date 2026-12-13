@@ -259,6 +259,15 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         return _dockerExecutor.Rename(ContainerPath(source), ContainerPath(destination), overwrite);
     }
 
+    // Volume side of a copy between nodes. Local containers are not resolved here: they keep the local executor.
+    internal FileSide? ResolveFileSide(string path, bool forWrite)
+    {
+        if (!IsVolumePath(path))
+            return null;
+
+        var absolute = forWrite ? ResolveMutable(path) : ResolveVolume(path);
+        return absolute is null ? null : new FileSide(new LocalVolumeEndpoint(_volumes), absolute, IsVolume: true);
+    }
     private static IEnumerable<Entry> RootFolders() =>
     [
         new ModelDirectory(ContainersArea),

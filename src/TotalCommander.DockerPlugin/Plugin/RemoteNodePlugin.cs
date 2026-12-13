@@ -23,7 +23,8 @@ namespace TotalCommander.DockerPlugin.Plugin;
 public sealed class RemoteNodePlugin(
     IDockerExecutor dockerExecutor,
     IVolumeCatalog volumeCatalog,
-    Func<VolumeLocation, IFileEndpoint> endpointFor)
+    Func<VolumeLocation, IFileEndpoint> endpointFor,
+    Func<string, IFileEndpoint> containerFor)
 {
     private const string ContainersArea = "containers";
     private const string VolumesArea = "volumes";
@@ -140,6 +141,9 @@ public sealed class RemoteNodePlugin(
 
     public CopyResult Rename(string source, string destination, bool overwrite)
     {
+        if (IsArea(SplitArea(source).Area, ContainersArea) && IsArea(SplitArea(destination).Area, ContainersArea))
+            return dockerExecutor.Rename(ContainerPath(source), ContainerPath(destination), overwrite);
+
         if (!IsVolumePath(source) || !IsVolumePath(destination))
             return CopyResult.Error;
 
@@ -151,18 +155,39 @@ public sealed class RemoteNodePlugin(
         return from.Endpoint.Rename(from.Absolute, to.Absolute, overwrite);
     }
 
-    // Opens a remote volume file: it is downloaded to the temp folder first, then handed to the shell.
+    // Copy and Move with a file endpoint on one side. Containers and volumes are both supported here.
+    // Volumes are never removed by a move (see VolumeCopier), so the source is only resolved for reading.
+    internal FileSide? ResolveFileSide(string path, bool forWrite)
+    {
+        var (area, rest) = SplitArea(path);
+
+        if (IsArea(area, VolumesArea))
+        {
+            var target = ResolveVolume(path, allowVolumeRoot: !forWrite);
+            return target is null ? null : new FileSide(target.Endpoint, target.Absolute, IsVolume: true);
+        }
+
+        if (IsArea(area, ContainersArea))
+        {
+            var parsed = Path.Parse(rest);
+            if (parsed.Container is null || parsed.LocalPath is null)
+                return null;
+
+            return new FileSide(containerFor(parsed.Container.Name), parsed.LocalPath, IsVolume: false);
+        }
+
+        return null;
+    }
+
+    // Opens a remote file: it is downloaded to the temp folder first, then handed to the shell.
     public void Open(string path)
     {
-        if (!IsVolumePath(path))
-            return;
-
-        var target = ResolveVolume(path, allowVolumeRoot: false);
-        if (target is null)
+        var side = ResolveFileSide(path, forWrite: false);
+        if (side is null)
             return;
 
         var localPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetFileName(path));
-        using (var source = target.Endpoint.OpenRead(target.Absolute))
+        using (var source = side.Endpoint.OpenRead(side.Absolute))
         using (var file = System.IO.File.Create(localPath))
         {
             source.CopyTo(file);
@@ -170,7 +195,6 @@ public sealed class RemoteNodePlugin(
 
         Process.Start(new ProcessStartInfo(localPath) { UseShellExecute = true });
     }
-
     private IEnumerable<Entry> EnumerateContainers(string rest)
     {
         var parsed = Path.Parse(rest);
