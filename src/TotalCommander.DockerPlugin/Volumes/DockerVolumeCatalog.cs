@@ -15,10 +15,14 @@ public sealed class DockerVolumeCatalog : IVolumeCatalog
     {
     }
 
-    public DockerVolumeCatalog(IDockerCli cli)
+    // remoteDockerRoot is the Docker root directory of a remote host (from `docker info`). Null means local.
+    public DockerVolumeCatalog(IDockerCli cli, string? remoteDockerRoot = null)
     {
         _cli = cli;
+        _remoteDockerRoot = remoteDockerRoot;
     }
+
+    private readonly string? _remoteDockerRoot;
 
     private readonly ILogger _logger = new TraceLogger("volumes.log");
 
@@ -37,7 +41,7 @@ public sealed class DockerVolumeCatalog : IVolumeCatalog
         var output = _cli.Run(commands);
         var activeVolumes = GetActiveVolumeContainers();
 
-        return DockerVolumeCatalogParser.Parse(output, _logger, activeVolumes).ToList();
+        return DockerVolumeCatalogParser.Parse(output, _logger, activeVolumes, _remoteDockerRoot).ToList();
     }
 
     private Dictionary<string, string> GetActiveVolumeContainers()
@@ -77,7 +81,8 @@ public static class DockerVolumeCatalogParser
     public static IEnumerable<VolumeLocation> Parse(
         string? inspectOutput,
         ILogger? logger = null,
-        IReadOnlyDictionary<string, string>? activeVolumeContainers = null)
+        IReadOnlyDictionary<string, string>? activeVolumeContainers = null,
+        string? remoteDockerRoot = null)
     {
         if (string.IsNullOrWhiteSpace(inspectOutput))
             return [];
@@ -94,7 +99,9 @@ public static class DockerVolumeCatalogParser
             {
                 string? containerName = null;
                 var isActive = activeVolumeContainers?.TryGetValue(name, out containerName) ?? false;
-                result.Add(new VolumeLocation(name, VolumePathMapper.ToWindowsPath(mountpoint), isActive, containerName));
+                result.Add(remoteDockerRoot is null
+                    ? new VolumeLocation(name, VolumePathMapper.ToWindowsPath(mountpoint), isActive, containerName)
+                    : RemoteLocation(name, mountpoint, remoteDockerRoot, isActive, containerName));
             }
             catch (ArgumentException ex)
             {
@@ -103,5 +110,25 @@ public static class DockerVolumeCatalogParser
         }
 
         return result;
+    }
+
+    // Remote volumes have no Windows path: file access goes through SSH to the Linux mountpoint.
+    private static VolumeLocation RemoteLocation(string name, string mountpoint, string remoteDockerRoot, bool isActive, string? containerName)
+    {
+        var prefix = remoteDockerRoot.TrimEnd('/') + "/volumes/";
+        if (!mountpoint.StartsWith(prefix, StringComparison.Ordinal))
+            throw new ArgumentException($"mountpoint '{mountpoint}' is outside '{prefix}'");
+
+        return new VolumeLocation(name, WindowsPath: string.Empty, isActive, containerName, LinuxMountpoint: mountpoint);
+    }
+}
+
+public static class DockerRootDir
+{
+    // Docker Engine root differs between hosts (for example /srv/docker), so it is asked, not assumed.
+    public static string? Resolve(IDockerCli cli)
+    {
+        var output = cli.Run("info", "--format", "{{.DockerRootDir}}")?.Trim();
+        return string.IsNullOrEmpty(output) ? null : output;
     }
 }
