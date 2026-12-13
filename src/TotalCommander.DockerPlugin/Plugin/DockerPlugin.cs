@@ -18,7 +18,8 @@ namespace TotalCommander.DockerPlugin.Plugin;
 // Plugin layout:
 //   \                      -> folders "containers" and "volumes"
 //   \containers\           -> running containers
-//   \containers\<name>\... -> container filesystem
+//   \containers\<name>\    -> "Файлы" (container filesystem) and "Журнал" (docker logs), see ContainerLayout
+//   \containers\<name>\Файлы\... -> container filesystem
 //   \volumes\              -> volumes (name plus active container in parentheses)
 //   \volumes\<name>\...    -> volume filesystem
 public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, IExecutionHub, IMoveHub, IIconHub
@@ -34,6 +35,8 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
     private readonly VolumeFileSystem _volumes;
 
+    private readonly IJournalConsole _journal;
+
     private readonly object _volumeLock = new();
 
     private Dictionary<string, VolumeLocation>? _volumeCache;
@@ -43,11 +46,12 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
     {
     }
 
-    public DockerPlugin(IDockerExecutor dockerExecutor, IVolumeCatalog volumeCatalog, VolumeFileSystem volumes)
+    public DockerPlugin(IDockerExecutor dockerExecutor, IVolumeCatalog volumeCatalog, VolumeFileSystem volumes, IJournalConsole? journal = null)
     {
         _dockerExecutor = dockerExecutor;
         _volumeCatalog = volumeCatalog;
         _volumes = volumes;
+        _journal = journal ?? new LocalJournalConsole();
     }
 
     public string Name => "docker";
@@ -116,7 +120,8 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.CreateFile(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } file)
+            _dockerExecutor.CreateFile(file);
     }
 
     void IFileHub.Delete(string path)
@@ -129,7 +134,8 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.DeleteFile(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } file)
+            _dockerExecutor.DeleteFile(file);
     }
 
     void IDirectoryHub.Delete(string path)
@@ -142,7 +148,8 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.DeleteDirectory(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } directory)
+            _dockerExecutor.DeleteDirectory(directory);
     }
 
     void IDirectoryHub.Create(string path)
@@ -155,7 +162,8 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        _dockerExecutor.CreateDirectory(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } directory)
+            _dockerExecutor.CreateDirectory(directory);
     }
 
     public ExecuteResult Execute(string path, string command)
@@ -163,7 +171,9 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         if (IsVolumePath(path))
             return ExecuteResult.Error;
 
-        return _dockerExecutor.Execute(ContainerPath(path), command);
+        return ContainerFilesPath(path) is { } files
+            ? _dockerExecutor.Execute(files, command)
+            : ExecuteResult.Error;
     }
 
     void IFileHub.Open(string path)
@@ -176,9 +186,18 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return;
         }
 
-        var localPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetFileName(path));
+        var (area, rest) = SplitArea(path);
+        if (IsArea(area, ContainersArea) && ContainerLayout.IsJournal(rest, out var container))
+        {
+            _journal.Open(container);
+            return;
+        }
 
-        var source = ContainerPath(path);
+        var source = ContainerFilesPath(path);
+        if (source is null)
+            return;
+
+        var localPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetFileName(path));
         var destination = new Path(Container: null, LocalPath: localPath);
 
         var copyResult = _dockerExecutor.Copy(source, destination, overwrite: true, Direction.Out);
@@ -196,13 +215,13 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         var sourcePath = direction switch
         {
             Direction.In => new Path(Container: null, LocalPath: source),
-            Direction.Out or Direction.Inter => ContainerPath(source),
+            Direction.Out or Direction.Inter => ContainerFilesPath(source),
             _ => null,
         };
 
         var destinationPath = direction switch
         {
-            Direction.In or Direction.Inter => ContainerPath(destination),
+            Direction.In or Direction.Inter => ContainerFilesPath(destination),
             Direction.Out => new Path(Container: null, LocalPath: destination),
             _ => null,
         };
@@ -227,13 +246,13 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
         var sourcePath = direction switch
         {
             Direction.In => new Path(Container: null, LocalPath: source),
-            Direction.Out or Direction.Inter => ContainerPath(source),
+            Direction.Out or Direction.Inter => ContainerFilesPath(source),
             _ => null,
         };
 
         var destinationPath = direction switch
         {
-            Direction.In or Direction.Inter => ContainerPath(destination),
+            Direction.In or Direction.Inter => ContainerFilesPath(destination),
             Direction.Out => new Path(Container: null, LocalPath: destination),
             _ => null,
         };
@@ -256,7 +275,10 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
             return _volumes.Rename(absoluteSource, absoluteDestination, overwrite);
         }
 
-        return _dockerExecutor.Rename(ContainerPath(source), ContainerPath(destination), overwrite);
+        if (ContainerFilesPath(source) is not { } containerFrom || ContainerFilesPath(destination) is not { } containerTo)
+            return CopyResult.Error;
+
+        return _dockerExecutor.Rename(containerFrom, containerTo, overwrite);
     }
 
     // Volume side of a copy between nodes. Local containers are not resolved here: they keep the local executor.
@@ -276,11 +298,16 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
 
     private IEnumerable<Entry> EnumerateContainers(string rest)
     {
-        var parsed = Path.Parse(rest);
+        if (rest == Root)
+            return _dockerExecutor.EnumerateContainers().Cast<Entry>();
 
-        return parsed.Container is null
-            ? _dockerExecutor.EnumerateContainers().Cast<Entry>()
-            : _dockerExecutor.EnumerateContainer(parsed);
+        if (ContainerLayout.IsContainerRoot(rest))
+            return ContainerLayout.RootEntries();
+
+        var files = ContainerLayout.FilesRest(rest);
+        return files is null
+            ? []
+            : _dockerExecutor.EnumerateContainer(Path.Parse(files));
     }
 
     private IEnumerable<Entry> EnumerateVolumes(string path, string rest)
@@ -338,11 +365,15 @@ public sealed class DockerPlugin : IFileSystemPlugin, IFileHub, IDirectoryHub, I
     private static int Depth(string rest) =>
         rest == Root ? 0 : rest.Split(Separator, StringSplitOptions.RemoveEmptyEntries).Length;
 
-    private static Path ContainerPath(string path)
+    // Container filesystem path under "Файлы". Container root and "Журнал" have no filesystem: null.
+    private static Path? ContainerFilesPath(string path)
     {
         var (area, rest) = SplitArea(path);
+        if (!IsArea(area, ContainersArea))
+            return null;
 
-        return IsArea(area, ContainersArea) ? Path.Parse(rest) : Path.Parse(Root);
+        var files = ContainerLayout.FilesRest(rest);
+        return files is null ? null : Path.Parse(files);
     }
 
     private bool IsVolumePath(string path) => IsArea(SplitArea(path).Area, VolumesArea);

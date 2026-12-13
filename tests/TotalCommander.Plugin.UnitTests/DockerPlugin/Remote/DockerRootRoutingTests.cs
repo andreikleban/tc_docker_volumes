@@ -190,6 +190,23 @@ public class DockerRootRoutingTests
         root.Execute($@"\{ConnectItem}", "ls").Should().Be(ExecuteResult.Error);
     }
 
+    [Fact]
+    public void RemoteContainer_ListsFilesAndJournal_AndJournalOpensConsoleOfThatNode()
+    {
+        var journal = new FakeJournal();
+        var executor = new FakeExecutor();
+        var root = Build(
+            connections: [new RemoteConnection("prod", "h", null)],
+            remoteFactory: _ => new RemoteNodePlugin(executor, new FakeCatalog(), _ => new FakeEndpoint(), _ => new FakeEndpoint(), journal));
+
+        root.EnumerateEntries(@"\prod\containers\nginx").Select(e => e.Name).Should().Equal("Файлы", "Журнал");
+
+        ((IFileHub)root).Open(@"\prod\containers\nginx\Журнал");
+
+        journal.Opened.Should().Equal("nginx");
+        executor.Copied.Should().BeEmpty();
+    }
+
     private static DockerRoot Build(
         IReadOnlyList<RemoteConnection>? connections = null,
         MemoryStore? store = null,
@@ -205,6 +222,13 @@ public class DockerRootRoutingTests
         var local = new DockerPluginType(new FakeExecutor(), new FakeCatalog(), new VolumeFileSystem());
 
         return new DockerRoot(local, store, dialog ?? new FakeDialog(null), remoteFactory, machineName: Machine, host: host);
+    }
+
+    private sealed class FakeJournal : IJournalConsole
+    {
+        public List<string> Opened { get; } = [];
+
+        public void Open(string container) => Opened.Add(container);
     }
 
     private sealed class FakeHost : IPluginHost
@@ -281,6 +305,8 @@ public class DockerRootRoutingTests
 
     private sealed class FakeExecutor : IDockerExecutor
     {
+        public List<string> Copied { get; } = [];
+
         public IEnumerable<Container> EnumerateContainers() => [new Container("nginx")];
 
         public IEnumerable<ModelEntry> EnumerateContainer(DockerPathType path) => [];
@@ -297,7 +323,11 @@ public class DockerRootRoutingTests
 
         public ExecuteResult Execute(DockerPathType path, string command) => ExecuteResult.Success;
 
-        public CopyResult Copy(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction) => CopyResult.Success;
+        public CopyResult Copy(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction)
+        {
+            Copied.Add(source.LocalPath ?? string.Empty);
+            return CopyResult.Success;
+        }
 
         public CopyResult Move(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction) => CopyResult.Success;
 

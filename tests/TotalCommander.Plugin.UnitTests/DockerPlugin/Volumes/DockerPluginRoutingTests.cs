@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using FluentAssertions;
 using TotalCommander.DockerPlugin.Commander.Docker;
+using TotalCommander.DockerPlugin.Plugin;
 using TotalCommander.DockerPlugin.Plugin.Models;
 using TotalCommander.DockerPlugin.Volumes;
 using TotalCommander.Plugin.FileSystem.Interface.Extensions;
@@ -13,6 +14,8 @@ using Xunit;
 using DockerPathType = TotalCommander.DockerPlugin.Infrastructure.Path.Path;
 using DockerPluginType = TotalCommander.DockerPlugin.Plugin.DockerPlugin;
 using ModelEntry = TotalCommander.Plugin.FileSystem.Models.Entry;
+using ModelDirectoryEntry = TotalCommander.Plugin.FileSystem.Models.Directory;
+using ModelFileEntry = TotalCommander.Plugin.FileSystem.Models.File;
 
 namespace TotalCommander.Plugin.UnitTests.DockerPlugin.Volumes;
 
@@ -24,13 +27,15 @@ public class DockerPluginRoutingTests : IDisposable
 
     private readonly FakeCatalog _catalog;
 
+    private readonly FakeJournal _journal = new();
+
     private readonly DockerPluginType _plugin;
 
     public DockerPluginRoutingTests()
     {
         Directory.CreateDirectory(_volumeData);
         _catalog = new FakeCatalog([new VolumeLocation("app", _volumeData)]);
-        _plugin = new DockerPluginType(_executor, _catalog, new VolumeFileSystem());
+        _plugin = new DockerPluginType(_executor, _catalog, new VolumeFileSystem(), _journal);
     }
 
     public void Dispose()
@@ -83,13 +88,91 @@ public class DockerPluginRoutingTests : IDisposable
     }
 
     [Fact]
-    public void EnumerateEntries_ShouldUseContainerExecutor_ForContainerPath()
+    public void EnumerateEntries_ShouldUseContainerExecutor_ForFilesPath()
     {
         // Act
-        _plugin.EnumerateEntries(@"\containers\nginx\etc");
+        _plugin.EnumerateEntries(@"\containers\nginx\Файлы\etc");
 
         // Assert
         _executor.EnumeratedContainers.Should().ContainSingle().Which.Should().Be("nginx");
+        _executor.EnumeratedPaths.Should().ContainSingle().Which.Should().Be("/etc");
+    }
+
+    [Fact]
+    public void EnumerateEntries_ShouldListFilesFolderAndJournal_InsideContainer()
+    {
+        // Act
+        var entries = _plugin.EnumerateEntries(@"\containers\nginx").ToList();
+
+        // Assert
+        entries.Select(e => e.Name).Should().Equal("Файлы", "Журнал");
+        entries[0].Should().BeOfType<ModelDirectoryEntry>();
+        entries[1].Should().BeOfType<ModelFileEntry>();
+        _executor.EnumeratedContainers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void EnumerateEntries_ShouldListContainerRoot_ForFilesFolder()
+    {
+        // Act
+        _plugin.EnumerateEntries(@"\containers\nginx\Файлы");
+
+        // Assert
+        _executor.EnumeratedPaths.Should().ContainSingle().Which.Should().Be("/");
+    }
+
+    [Fact]
+    public void Files_DeleteAndCreate_ReachContainerFilesOnly()
+    {
+        // Act
+        ((IFileHub)_plugin).Delete(@"\containers\nginx\Файлы\tmp.txt");
+        ((IFileHub)_plugin).Create(@"\containers\nginx\Файлы\new.txt");
+
+        // Assert
+        _executor.Calls.Should().Equal("DeleteFile /tmp.txt", "CreateFile /new.txt");
+    }
+
+    [Fact]
+    public void Journal_IsReadOnly_NothingIsSentToContainer()
+    {
+        const string journal = @"\containers\nginx\Журнал";
+
+        // Act
+        ((IFileHub)_plugin).Delete(journal);
+        ((IFileHub)_plugin).Create(journal);
+        ((IDirectoryHub)_plugin).Delete(journal);
+        var renamed = _plugin.Rename(journal, @"\containers\nginx\Файлы\copy.log", overwrite: true);
+        var copied = _plugin.Copy(journal, @"C:\tmp\copy.log", overwrite: true, Direction.Out);
+        var executed = _plugin.Execute(journal, "ls");
+
+        // Assert
+        renamed.Should().Be(CopyResult.Error);
+        copied.Should().Be(CopyResult.Error);
+        executed.Should().Be(ExecuteResult.Error);
+        _executor.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Journal_Open_OpensConsoleForContainer_AndDoesNotCopyTheFile()
+    {
+        // Act
+        ((IFileHub)_plugin).Open(@"\containers\nginx\Журнал");
+
+        // Assert
+        _journal.Opened.Should().Equal("nginx");
+        _executor.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ContainerRoot_CannotBeModified()
+    {
+        // Act
+        ((IFileHub)_plugin).Delete(@"\containers\nginx");
+        var result = _plugin.Execute(@"\containers\nginx", "ls");
+
+        // Assert
+        _executor.Calls.Should().BeEmpty();
+        result.Should().Be(ExecuteResult.Error);
     }
 
     [Fact]
@@ -230,24 +313,41 @@ public class DockerPluginRoutingTests : IDisposable
         }
     }
 
+    private sealed class FakeJournal : IJournalConsole
+    {
+        public List<string> Opened { get; } = [];
+
+        public void Open(string container) => Opened.Add(container);
+    }
+
     private sealed class FakeExecutor : IDockerExecutor
     {
         public List<string> EnumeratedContainers { get; } = [];
+
+        public List<string> EnumeratedPaths { get; } = [];
+
+        // Every call that reaches the container, e.g. "DeleteFile /tmp.txt".
+        public List<string> Calls { get; } = [];
 
         public IEnumerable<Container> EnumerateContainers() => [new Container("nginx")];
 
         public IEnumerable<ModelEntry> EnumerateContainer(DockerPathType path)
         {
             EnumeratedContainers.Add(path.Container!.Name);
+            EnumeratedPaths.Add(path.LocalPath!);
             return [];
         }
 
-        public void CreateFile(DockerPathType path) { }
-        public void DeleteFile(DockerPathType path) { }
-        public void DeleteDirectory(DockerPathType path) { }
-        public void CreateDirectory(DockerPathType path) { }
+        public void CreateFile(DockerPathType path) => Calls.Add("CreateFile " + path.LocalPath);
+        public void DeleteFile(DockerPathType path) => Calls.Add("DeleteFile " + path.LocalPath);
+        public void DeleteDirectory(DockerPathType path) => Calls.Add("DeleteDirectory " + path.LocalPath);
+        public void CreateDirectory(DockerPathType path) => Calls.Add("CreateDirectory " + path.LocalPath);
         public ExecuteResult Execute(DockerPathType path, string command) => ExecuteResult.Success;
-        public CopyResult Copy(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction) => CopyResult.Success;
+        public CopyResult Copy(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction)
+        {
+            Calls.Add("Copy " + source.LocalPath);
+            return CopyResult.Success;
+        }
         public CopyResult Move(DockerPathType source, DockerPathType destination, bool overwrite, Direction direction) => CopyResult.Success;
         public CopyResult Rename(DockerPathType source, DockerPathType destination, bool overwrite) => CopyResult.Success;
     }

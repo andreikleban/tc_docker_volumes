@@ -19,12 +19,13 @@ namespace TotalCommander.DockerPlugin.Plugin;
 //   \                      -> folders "containers" and "volumes"
 //   \containers\...        -> containers through the remote docker CLI
 //   \volumes\<name>\...    -> volume files through endpoints (Linux mountpoint based)
-// Paths are relative to the node (no node segment).
+// Paths are relative to the node (no node segment). Container folders hold "Файлы" and "Журнал", see ContainerLayout.
 public sealed class RemoteNodePlugin(
     IDockerExecutor dockerExecutor,
     IVolumeCatalog volumeCatalog,
     Func<VolumeLocation, IFileEndpoint> endpointFor,
-    Func<string, IFileEndpoint> containerFor)
+    Func<string, IFileEndpoint> containerFor,
+    IJournalConsole? journal = null)
 {
     private const string ContainersArea = "containers";
     private const string VolumesArea = "volumes";
@@ -34,6 +35,8 @@ public sealed class RemoteNodePlugin(
     private sealed record VolumeTarget(IFileEndpoint Endpoint, string Absolute, VolumeLocation Location);
 
     private readonly object _volumeLock = new();
+
+    private readonly IJournalConsole _journal = journal ?? new NullJournalConsole();
 
     private Dictionary<string, VolumeLocation>? _volumeCache;
 
@@ -92,7 +95,8 @@ public sealed class RemoteNodePlugin(
             return;
         }
 
-        dockerExecutor.CreateFile(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } file)
+            dockerExecutor.CreateFile(file);
     }
 
     public void DeleteFile(string path)
@@ -104,7 +108,8 @@ public sealed class RemoteNodePlugin(
             return;
         }
 
-        dockerExecutor.DeleteFile(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } file)
+            dockerExecutor.DeleteFile(file);
     }
 
     public void DeleteDirectory(string path)
@@ -116,7 +121,8 @@ public sealed class RemoteNodePlugin(
             return;
         }
 
-        dockerExecutor.DeleteDirectory(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } directory)
+            dockerExecutor.DeleteDirectory(directory);
     }
     public void CreateDirectory(string path)
     {
@@ -127,7 +133,8 @@ public sealed class RemoteNodePlugin(
             return;
         }
 
-        dockerExecutor.CreateDirectory(ContainerPath(path));
+        if (ContainerFilesPath(path) is { } directory)
+            dockerExecutor.CreateDirectory(directory);
     }
 
     public ExecuteResult Execute(string path, string command)
@@ -135,13 +142,20 @@ public sealed class RemoteNodePlugin(
         if (IsVolumePath(path))
             return ExecuteResult.Error;
 
-        return dockerExecutor.Execute(ContainerPath(path), command);
+        return ContainerFilesPath(path) is { } files
+            ? dockerExecutor.Execute(files, command)
+            : ExecuteResult.Error;
     }
 
     public CopyResult Rename(string source, string destination, bool overwrite)
     {
         if (IsArea(SplitArea(source).Area, ContainersArea) && IsArea(SplitArea(destination).Area, ContainersArea))
-            return dockerExecutor.Rename(ContainerPath(source), ContainerPath(destination), overwrite);
+        {
+            if (ContainerFilesPath(source) is not { } containerFrom || ContainerFilesPath(destination) is not { } containerTo)
+                return CopyResult.Error;
+
+            return dockerExecutor.Rename(containerFrom, containerTo, overwrite);
+        }
 
         if (!IsVolumePath(source) || !IsVolumePath(destination))
             return CopyResult.Error;
@@ -168,7 +182,11 @@ public sealed class RemoteNodePlugin(
 
         if (IsArea(area, ContainersArea))
         {
-            var parsed = Path.Parse(rest);
+            var files = ContainerLayout.FilesRest(rest);
+            if (files is null)
+                return null;
+
+            var parsed = Path.Parse(files);
             if (parsed.Container is null || parsed.LocalPath is null)
                 return null;
 
@@ -179,8 +197,16 @@ public sealed class RemoteNodePlugin(
     }
 
     // Opens a remote file: it is downloaded to the temp folder first, then handed to the shell.
+    // The container journal opens a console window instead; nothing is downloaded.
     public void Open(string path)
     {
+        var (area, rest) = SplitArea(path);
+        if (IsArea(area, ContainersArea) && ContainerLayout.IsJournal(rest, out var container))
+        {
+            _journal.Open(container);
+            return;
+        }
+
         var side = ResolveFileSide(path, forWrite: false);
         if (side is null)
             return;
@@ -196,11 +222,16 @@ public sealed class RemoteNodePlugin(
     }
     private IEnumerable<Entry> EnumerateContainers(string rest)
     {
-        var parsed = Path.Parse(rest);
+        if (rest == Root)
+            return dockerExecutor.EnumerateContainers().Cast<Entry>();
 
-        return parsed.Container is null
-            ? dockerExecutor.EnumerateContainers().Cast<Entry>()
-            : dockerExecutor.EnumerateContainer(parsed);
+        if (ContainerLayout.IsContainerRoot(rest))
+            return ContainerLayout.RootEntries();
+
+        var files = ContainerLayout.FilesRest(rest);
+        return files is null
+            ? []
+            : dockerExecutor.EnumerateContainer(Path.Parse(files));
     }
 
     private IEnumerable<Entry> EnumerateVolumes(string path, string rest)
@@ -277,11 +308,15 @@ public sealed class RemoteNodePlugin(
     private static int Depth(string rest) =>
         rest == Root ? 0 : rest.Split(Separator, StringSplitOptions.RemoveEmptyEntries).Length;
 
-    private static Path ContainerPath(string path)
+    // Container filesystem path under "Файлы". Container root and "Журнал" have no filesystem: null.
+    private static Path? ContainerFilesPath(string path)
     {
         var (area, rest) = SplitArea(path);
+        if (!IsArea(area, ContainersArea))
+            return null;
 
-        return IsArea(area, ContainersArea) ? Path.Parse(rest) : Path.Parse(Root);
+        var files = ContainerLayout.FilesRest(rest);
+        return files is null ? null : Path.Parse(files);
     }
 
     private static bool IsVolumePath(string path) => IsArea(SplitArea(path).Area, VolumesArea);

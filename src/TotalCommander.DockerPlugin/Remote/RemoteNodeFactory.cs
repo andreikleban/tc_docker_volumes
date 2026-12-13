@@ -33,7 +33,8 @@ public static class RemoteNodeFactory
                 location => new RemoteVolumeEndpoint(
                     session,
                     location.LinuxMountpoint ?? throw new RemoteVolumeException($"volume '{location.Name}' has no mountpoint")),
-                name => new ContainerFileEndpoint(session, name));
+                name => new ContainerFileEndpoint(session, name),
+                new RemoteJournalConsole(connection));
         }
         finally
         {
